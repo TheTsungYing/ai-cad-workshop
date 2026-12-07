@@ -28,7 +28,7 @@
 
 ## 設定怎麼讀
 
-- 設備設定依同名欄位取用，優先順序為 `model.json` 的 `print_overrides` > `config/workshop.local.json` > `config/workshop.json`；`print_overrides` 為空物件表示全部沿用。公開的 `config/workshop.json` 保持通用值，使用者的實際設備只寫入不進版控的 `workshop.local.json`。null 表示待確認。記錄試印時使用當次實際設定。
+- 設備設定以 `python tools/print_settings.py [<id>]` 查詢，不手動合併。依同名欄位取用，優先順序為 `model.json` 的 `print_overrides` > `config/workshop.local.json` > `config/workshop.json`；`print_overrides` 為空物件表示全部沿用。公開的 `config/workshop.json` 保持通用值，使用者的實際設備只寫入不進版控的 `workshop.local.json`。null 表示待確認。記錄試印時使用當次實際設定。
 - 每件作品的設計尺寸集中在 `model.json` 的 `parameters_mm`，欄位名稱描述其意義，例如 `lid_clearance_per_side`。數量、角度等另用明確標示單位的欄位。`model.json` 是本工作室約定：在 `@model` 函式內以腳本位置讀取，例如 `Path(__file__).resolve().parent.parent / "model.json"`，修改後重新建模並量測受影響的特徵。若要用預覽器直接編輯參數，先決定將相關尺寸移至腳本頂層的 `model.param`，每個尺寸只保留一處可編輯來源。
 - `brief.md` 記用途、配合物、實測依據、待量尺寸及驗收條件。把暫定值標示為假設；影響裝配且無從推定的尺寸先詢問。改一件模型的間隙，只更新該件設定。
 
@@ -41,6 +41,6 @@
 - 正式交付時建立新目錄 `releases/r001/`，依序遞增；已交付版本保留。若目錄已存在，檢查紀錄再選下一版。預覽、局部試片和完整件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。
 - 每版保存交付的 STEP、預覽圖及從 `templates/release.md` 起草的 `release.md`。同版保留 `source/` 快照，含 src、model.json 與重建用到的輸入，維持其相對路徑；記下建模工具版本、執行方式、實際採用的設備設定或未知欄位。使用者另外需要 STL 時從同一版幾何匯出；有配合的零件匯出 STL 或 3MF 時，依上游 `exports.md` 的 Mesh tolerance 指定 `--tolerance`。
 - Bambu Studio 儲存的切片專案放入對應版本的 `bambu/`，檔名帶機型和用途。追加新的切片設定時另取名稱，保留舊檔。
-- 交付前比對外尺寸及關鍵配合尺寸、實體數量，並核對匯出檔。要列印的零件執行 `cad model dfm <id> --process printing --technology fdm`，依有效設定加上 `--nozzle`、`--build-volume XxYxZ`、`--layer-height` 與本件耗材的 `--material`（設定列出多種耗材時每種各跑一次），null 欄位不傳；該模型已有 Bambu Studio 存的 3MF 時改用 `--printer <檔案>`。錯誤先修正，留下的警告與 `NOT CHECKED` 項目寫入 `release.md`。
+- 交付前以 `cad run <工作室根目錄>/tools/measure_step.py <匯出的 STEP>` 回讀交付檔，比對外尺寸、關鍵配合尺寸與實體數量；它不量的特徵（曲面或斜面的壁厚等，輸出會列明）另寫檢查並註明方法。要列印的零件執行 `python tools/print_settings.py <id>` 印出的 `cad model dfm` 命令，它已依有效設定帶入參數、略過 null 欄位，多種耗材各一行；該模型已有 Bambu Studio 存的 3MF 時改用 `--printer <檔案>`。錯誤先修正，留下的警告與 `NOT CHECKED` 項目寫入 `release.md`。
 - 將量測值、dfm 結果及仍待確認的項目寫入 `release.md`。區分幾何檢查、Bambu Studio 切片、實物試印三個進度；依實際完成情形記錄。
 - 試印後在 `print-log.md` 追加版本、零件、機型、噴嘴、材料、量測或手感、下一步。試印回饋引起的幾何變更用下一個交付版本。

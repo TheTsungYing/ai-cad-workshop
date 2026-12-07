@@ -55,6 +55,7 @@ AI 執行的完整步驟和建模命令在 [docs/setup.md](docs/setup.md)，想�
 | 這台電腦的印表機設定 | `config/workshop.local.json`（初始化時建立，不進 Git） |
 | 新模型的初始文件 | `templates/model/` |
 | 版本說明的範本 | `templates/release.md` |
+| 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |

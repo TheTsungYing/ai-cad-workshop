@@ -220,6 +220,18 @@ cad model dfm $id --process printing --technology fdm
 | `cad model snapshot` | 存一張預覽圖 |
 | `cad model dfm ... --process printing --technology fdm` | FDM 可印性檢查。最後一行 `OK` 為通過、`FAILED` 為有錯誤；`info:` 和警告逐項看過。已知設備時加 `--build-volume 256x256x256`、`--layer-height 0.2`、`--nozzle 0.4` |
 
+### 回讀量測與有效設定
+
+```powershell
+cad run ../../tools/measure_step.py work/r001/desk-cable-clip_r001.step
+python ../../tools/print_settings.py desk-cable-clip
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明 |
+| `tools/print_settings.py` | 依 `print_overrides` > `workshop.local.json` > `workshop.json` 列出有效設備設定與來源，並印出可直接執行的 `cad model dfm` 命令（每種耗材一行，待確認的欄位不帶入） |
+
 ### 交付
 
 1. 匯出和核對都在 `work/` 下的暫存目錄進行（上例為 `work/r001/`）。
