@@ -1,0 +1,22 @@
+{
+  "name": "桌邊集線座",
+  "parameters_mm": {
+    "body_length": 60,
+    "body_depth": 22,
+    "body_height": 12,
+    "cable_max_diameter": 5,
+    "cable_seat_diameter": 5.4,
+    "cable_seat_pitch": 18,
+    "seat_floor_thickness": 3,
+    "entry_gap_width": 4.0,
+    "entry_lead_in_depth": 1.5,
+    "seat_end_chamfer": 0.5,
+    "vertical_corner_radius": 3,
+    "top_edge_fillet_radius": 1.5,
+    "bottom_edge_chamfer": 0.4
+  },
+  "counts": {
+    "cable_seat_count": 3
+  },
+  "print_overrides": {}
+}
