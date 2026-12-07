@@ -1,0 +1,9 @@
+{
+  "units": "mm",
+  "slicer": "Bambu Studio",
+  "print_defaults": {
+    "printer": null,
+    "nozzle_mm": null,
+    "filament": null
+  }
+}

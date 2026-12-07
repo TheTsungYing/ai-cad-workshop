@@ -1,0 +1,22 @@
+# Each workshop keeps its designs, references and releases locally.
+/models/
+
+# Local Python environments and generated caches.
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Blender autosave backups. Keep the versioned .blend models.
+*.blend[0-9]*
+
+# Local credentials, development settings and OS metadata.
+.env
+.env.*
+!.env.example
+/.claude/settings.local.json
+/.vscode/settings.local.json
+Thumbs.db
+.DS_Store
