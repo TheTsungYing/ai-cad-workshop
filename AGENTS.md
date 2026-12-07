@@ -1,6 +1,12 @@
 # 3D 列印工作室規則
 
-使用者說「幫我初始化建模工作室」時，執行 README 的首次初始化流程。先回報本機工具和缺項，取得同意後才安裝或更新軟體。第一次使用以測試件的 STEP 回讀結果驗收。
+使用者說「幫我初始化建模工作室」時，依 [docs/setup.md](docs/setup.md) 執行首次初始化。先回報本機工具和缺項，取得同意後才安裝或更新軟體。詢問使用者的印表機、噴嘴、材料與成型尺寸，寫入 `config/workshop.local.json`。第一次使用以測試件的 STEP 回讀結果驗收。
+
+本規則與上游 text-to-cad 的 `cad` 技能不同處，以本規則為準：
+
+- 安裝與更新：不自行執行上游的 `uv tool install --force cad` 或 `cad update`；`cad` 缺少或版本不符時回報，取得同意後才執行。
+- 輸出位置：使用 `work/`、`releases/rNNN/` 與 `references/vendor/`，不建立上游的 `STEP/`、`STL/`、`3MF/`、`tmp/`、`vendor/`；改寫上游範例（如 `exports.py`）時也換成這些路徑。
+- 預覽：每次建模或修改成功，都在回覆附上該次輸出的 `view:` 網址，讓使用者旋轉、選取和標註；AI 工具有自己的瀏覽器窗格時，也可在窗格開啟同一頁。使用者自己的瀏覽器、分頁、鍵盤與滑鼠由使用者操作。
 
 ## 先決定這次在做哪個模型
 
@@ -11,7 +17,7 @@
 
 ## 功能件建模前的需求確認
 
-- 新功能件預設使用 `grill-me`。從本專案讀取 [grilling 技能](skills/grilling/SKILL.md)，先查現有設定與參考資料，再針對會改變設計的選擇分輪詢問，例如要容納什麼、怎麼取用、承受多少重量，以及怎樣算符合需求。每輪列出當下可決定的問題並附建議；可查到的規格由建模者查證。
+- 新功能件預設使用本專案的 [grilling 技能](skills/grilling/SKILL.md)。先查現有設定與參考資料，再針對會改變設計的選擇分輪詢問，例如要容納什麼、怎麼取用、承受多少重量，以及怎樣算符合需求。每輪列出當下可決定的問題並附建議；可查到的規格由建模者查證。
 - 在 `brief.md` 整理用途、限制及可檢查的驗收條件，讓使用者確認共識後開始建模。小改版沿用已確認的條件，只追問這次變更牽涉的新選擇；描述明確時直接修改並複驗受影響的項目。
 
 ## 多 agent 分工與獨立驗收
@@ -22,20 +28,19 @@
 
 ## 設定怎麼讀
 
-- `config/workshop.json` 保存共用設備預設。`model.json` 的 `print_overrides` 依同名欄位覆寫共用預設，空物件表示全部沿用。設備預設中的 null 表示待確認。記錄試印時使用當次實際設定。
-- 每件作品的設計尺寸集中在 `model.json` 的 `parameters_mm`，欄位名稱描述其意義，例如 `lid_clearance_per_side`。建模程式以自身檔案位置讀取所屬模型設定。數量、角度等另用明確標示單位的欄位。
+- 設備設定依同名欄位取用，優先順序為 `model.json` 的 `print_overrides` > `config/workshop.local.json` > `config/workshop.json`；`print_overrides` 為空物件表示全部沿用。公開的 `config/workshop.json` 保持通用值，使用者的實際設備只寫入不進版控的 `workshop.local.json`。null 表示待確認。記錄試印時使用當次實際設定。
+- 每件作品的設計尺寸集中在 `model.json` 的 `parameters_mm`，欄位名稱描述其意義，例如 `lid_clearance_per_side`。數量、角度等另用明確標示單位的欄位。`model.json` 是本工作室約定：在 `@model` 函式內以腳本位置讀取，例如 `Path(__file__).resolve().parent.parent / "model.json"`，修改後重新建模並量測受影響的特徵。若要用預覽器直接編輯參數，先決定將相關尺寸移至腳本頂層的 `model.param`，每個尺寸只保留一處可編輯來源。
 - `brief.md` 記用途、配合物、實測依據、待量尺寸及驗收條件。把暫定值標示為假設；影響裝配且無從推定的尺寸先詢問。改一件模型的間隙，只更新該件設定。
 
 ## 檔案放置與交付
 
 - `references/` 放照片、尺寸圖與外來 CAD。`src/` 放可重建的程式。`work/` 放可重建的草稿、暫存預覽、試算輸出。
-- 使用 text-to-cad 時，以本次的 `models/<id>/` 為工作目錄；所有相對輸出路徑以此為起點。外來 STEP、掃描網格與衍生的 XBF 放在 `references/vendor/`，建模程式依自己的位置定位輸入檔。獨立可印的零件可各有一個 Python 模組，組裝件由 `src/assembly.py` 呼叫各零件模型。
-- `cad run src/<模組>.py` 執行一般 `@model` 後，從成功建模的輸出取得目標文件 ID，核對零件名稱與尺寸；組裝件與子件各有自己的 ID。預覽使用 `cad model snapshot`，匯出使用 `cad model export` 並指定目的路徑。固定要匯出多個零件時，可將相同步驟寫在該模型的 `src/exports.py`。
-- 每次建模或修改成功，在回覆附上該次建模輸出的 `view:` 即時預覽網址，讓使用者旋轉、選取和標註。延續同一設計時在背景重建目前展示的模型；展示組裝件時，改完子件也要重建組裝件。若從單件切換成組裝件或另開模型，提供新網址由使用者開啟。瀏覽器、分頁、鍵盤與滑鼠由使用者操作；即時更新以服務端回報的文件 ID 與建模結果核對。
+- 使用 text-to-cad 時，以本次的 `models/<id>/` 為工作目錄；所有相對輸出路徑以此為起點。外來 STEP、掃描網格與由其轉出的 XBF 放在 `references/vendor/`，建模程式以自身位置定位。組裝件的入口為 `src/assembly.py`。
+- 每個模型腳本在 `if __name__ == "__main__":` 下呼叫自己的 `@model` 函式。`cad run` 沒有印出 `id:` 行就是沒有建出模型，不可回報為成功。
 - 在 `work/` 下新建本次交付的暫存目錄，完成所有匯出和核對後再放入新的版本目錄。CAD 輸出的 STEP、STL、幾何 3MF 和其他另行要求的 CAD 格式放在版本目錄第一層；Bambu Studio 專案專用 `bambu/`。預覽器手動下載的檔案要核對版本再歸檔。
-- `model.json` 是本工作室約定。要讓 JSON 尺寸生效，在對應模型函式執行時讀取設定並用於建模；修改後重新建模並量測受影響的特徵。若要使用預覽器直接編輯參數，需先決定將相關尺寸移至模型腳本頂層的 `model.param`，每個尺寸只保留一處可編輯來源。
 - 正式交付時建立新目錄 `releases/r001/`，依序遞增；已交付版本保留。若目錄已存在，檢查紀錄再選下一版。預覽、局部試片和完整件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。
-- 每版保存交付的 STEP、預覽圖及 `release.md`。同版保留 `source/` 快照，含 src、model.json 與重建用到的輸入，維持其相對路徑；記下建模工具版本、執行方式、實際採用的設備設定或未知欄位。使用者另外需要 STL 時從同一版幾何匯出。
+- 每版保存交付的 STEP、預覽圖及從 `templates/release.md` 起草的 `release.md`。同版保留 `source/` 快照，含 src、model.json 與重建用到的輸入，維持其相對路徑；記下建模工具版本、執行方式、實際採用的設備設定或未知欄位。使用者另外需要 STL 時從同一版幾何匯出；有配合的零件匯出 STL 或 3MF 時，依上游 `exports.md` 的 Mesh tolerance 指定 `--tolerance`。
 - Bambu Studio 儲存的切片專案放入對應版本的 `bambu/`，檔名帶機型和用途。追加新的切片設定時另取名稱，保留舊檔。
-- 交付前比對外尺寸及關鍵配合尺寸、實體數量，並核對匯出檔。將量測值及仍待確認的項目寫入 `release.md`。區分幾何檢查、Bambu Studio 切片、實物試印三個進度；依實際完成情形記錄。
+- 交付前比對外尺寸及關鍵配合尺寸、實體數量，並核對匯出檔。要列印的零件執行 `cad model dfm <id> --process printing --technology fdm`，依有效設定加上 `--nozzle`、`--build-volume XxYxZ`、`--layer-height` 與本件耗材的 `--material`（設定列出多種耗材時每種各跑一次），null 欄位不傳；該模型已有 Bambu Studio 存的 3MF 時改用 `--printer <檔案>`。錯誤先修正，留下的警告與 `NOT CHECKED` 項目寫入 `release.md`。
+- 將量測值、dfm 結果及仍待確認的項目寫入 `release.md`。區分幾何檢查、Bambu Studio 切片、實物試印三個進度；依實際完成情形記錄。
 - 試印後在 `print-log.md` 追加版本、零件、機型、噴嘴、材料、量測或手感、下一步。試印回饋引起的幾何變更用下一個交付版本。
