@@ -1,0 +1,196 @@
+"""Tests for tools/measure_step.py, run through `cad run ... --json` as an agent would.
+
+Skips when cad is not on PATH or the cad server is not running. Run from the repository root:
+    python -m unittest discover -s tests -p "test_measure_step.py" -v
+"""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOL = ROOT / "tools" / "measure_step.py"
+EXAMPLE = ROOT / "examples" / "desk-cable-clip" / "releases" / "r001" / "desk-cable-clip_r001.step"
+CAD = shutil.which("cad")
+
+# Planted parts with known geometry, so the checker is shown to report what is really there.
+FIXTURES = textwrap.dedent("""
+    import sys
+    from pathlib import Path
+    import build123d as bd
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+
+    out = Path(sys.argv[1])
+    # Setup plate with the wrong bore: 5 mm instead of 6 mm.
+    bd.export_step(bd.Box(30, 20, 4) - bd.Cylinder(2.5, 6), str(out / "plate_hole5.step"))
+    # A block with only rounded edges: fillets, no holes.
+    block = bd.Box(20, 20, 10)
+    bd.export_step(bd.fillet(block.edges(), 2), str(out / "fillets_only.step"))
+    # A base with a 6 mm pin standing 10 mm on top.
+    pin = bd.Box(20, 20, 4) + bd.Cylinder(3, 10, align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN)).moved(
+        bd.Location((0, 0, 2)))
+    bd.export_step(pin, str(out / "pin.step"))
+    # A half-round notch on an edge: concave, half a turn, not a hole.
+    bd.export_step(bd.Box(20, 20, 4) - bd.Cylinder(3, 6).moved(bd.Location((10, 0, 0))), str(out / "notch.step"))
+    # Two separate blocks 1.5 mm apart along X.
+    a = bd.Box(10, 10, 5).moved(bd.Location((-5.75, 0, 0)))
+    b = bd.Box(10, 10, 5).moved(bd.Location((5.75, 0, 0)))
+    bd.export_step(bd.Compound([a, b]), str(out / "two_blocks.step"))
+    # A 6 mm bore cut as two half cylinders without merging, so the kernel keeps it in several patches.
+    plate = bd.Box(30, 20, 4).wrapped
+    for keep in (bd.Keep.BOTTOM, bd.Keep.TOP):
+        plate = BRepAlgoAPI_Cut(plate, bd.split(bd.Cylinder(3, 6), bd.Plane.YZ, keep=keep).wrapped).Shape()
+    plate = bd.Shape.cast(plate).solids()[0]
+    assert len(plate.faces().filter_by(bd.GeomType.CYLINDER)) > 1
+    bd.export_step(plate, str(out / "split_bore.step"))
+    # A STEP with a face but no solid.
+    bd.export_step(bd.Face.make_rect(10, 10), str(out / "face_only.step"))
+""")
+
+
+def server_running():
+    try:
+        result = subprocess.run([CAD, "server", "status", "--json"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    try:
+        return json.loads(result.stdout) is not None
+    except ValueError:
+        return "not running" not in result.stdout
+
+
+def run_tool(step, *extra, cwd=None):
+    return subprocess.run([CAD, "run", str(TOOL), str(step), *extra], cwd=cwd or ROOT,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+
+
+def measure(step):
+    result = run_tool(step, "--json")
+    if result.returncode != 0:
+        raise AssertionError(f"measure_step failed on {step}:\n{result.stdout}\n{result.stderr}")
+    return json.loads(result.stdout)
+
+
+def of_kind(data, kind):
+    return [f for f in data["cylinders"] if f["kind"] == kind]
+
+
+@unittest.skipUnless(CAD and server_running(), "needs cad on PATH and a running cad server (cad server start)")
+class MeasureStepTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="measure-step-test-")
+        cls.folder = Path(cls.temp.name)
+        script = cls.folder / "fixtures.py"
+        script.write_text(FIXTURES, encoding="utf-8")
+        for command in ([script, cls.folder], [ROOT / "tools" / "setup_plate.py", cls.folder / "setup.step"]):
+            result = subprocess.run([CAD, "run", *map(str, command)], cwd=cls.folder, capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=600)
+            if result.returncode != 0:
+                cls.temp.cleanup()
+                raise RuntimeError(f"building test parts failed:\n{result.stdout}\n{result.stderr}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def assertNear(self, value, expected, tol=0.001):
+        self.assertAlmostEqual(value, expected, delta=tol)
+
+    def test_example_clip(self):
+        data = measure(EXAMPLE)
+        self.assertEqual(data["solid_count"], 1)
+        self.assertTrue(data["valid"])
+        for value, expected in zip(data["bounds"]["size"], (60, 22, 12)):
+            self.assertNear(value, expected)
+        self.assertNear(data["volume_mm3"], 12994.8, 0.1)
+        channels = of_kind(data, "channel")
+        self.assertEqual(len(channels), 3)
+        self.assertEqual(sorted(c["center"][0] for c in channels), [-18.0, 0.0, 18.0])
+        for c in channels:
+            self.assertEqual(c["axis"], "Y")
+            self.assertNear(c["diameter"], 5.4)
+            self.assertNear(c["center"][2], 5.7)
+            self.assertTrue(c["concave"])
+            self.assertTrue(0.5 < c["turn_fraction"] < 1)
+        # Edge fillets are listed as fillets, never as holes, channels or arcs.
+        self.assertEqual([f for f in data["cylinders"] if f["kind"] != "channel"], [])
+        radii = {f["radius"]: f["count"] for f in data["fillets"]}
+        self.assertEqual(set(radii), {1.5, 3.0})
+        self.assertEqual(radii[3.0], 4)
+        gaps = [g for g in data["gaps"] if g["axis"] == "X"]
+        self.assertEqual(len(gaps), 3)
+        self.assertEqual(sorted(g["center"][0] for g in gaps), [-18.0, 0.0, 18.0])
+        for g in gaps:
+            self.assertNear(g["width"], 4.0)
+
+    def test_human_output_from_another_folder(self):
+        relative = EXAMPLE.relative_to(ROOT / "examples" / "desk-cable-clip")
+        result = run_tool(relative, cwd=ROOT / "examples" / "desk-cable-clip")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("3 x channel ⌀5.400 along Y", result.stdout)
+        self.assertIn("3 x 4.000 across X", result.stdout)
+
+    def test_setup_plate(self):
+        data = measure(self.folder / "setup.step")
+        for value, expected in zip(data["bounds"]["size"], (30, 20, 4)):
+            self.assertNear(value, expected)
+        holes = of_kind(data, "hole")
+        self.assertEqual(len(holes), 1)
+        self.assertEqual(holes[0]["axis"], "Z")
+        self.assertNear(holes[0]["diameter"], 6.0)
+        self.assertNear(holes[0]["length"], 4.0)
+        self.assertEqual(len(data["cylinders"]), 1)
+
+    def test_planted_wrong_hole_size(self):
+        holes = of_kind(measure(self.folder / "plate_hole5.step"), "hole")
+        self.assertEqual([h["diameter"] for h in holes], [5.0])
+
+    def test_bore_in_several_patches_is_one_hole(self):
+        holes = of_kind(measure(self.folder / "split_bore.step"), "hole")
+        self.assertEqual([(h["diameter"], h["turn_fraction"]) for h in holes], [(6.0, 1.0)])
+        self.assertGreater(holes[0]["faces"], 1)
+
+    def test_planted_fillets_only(self):
+        data = measure(self.folder / "fillets_only.step")
+        self.assertEqual(data["cylinders"], [])
+        self.assertEqual([(f["radius"], f["concave"], f["count"]) for f in data["fillets"]], [(2.0, False, 12)])
+
+    def test_planted_pin(self):
+        data = measure(self.folder / "pin.step")
+        self.assertEqual(of_kind(data, "hole"), [])
+        bosses = of_kind(data, "boss")
+        self.assertEqual(len(bosses), 1)
+        self.assertFalse(bosses[0]["concave"])
+        self.assertNear(bosses[0]["diameter"], 6.0)
+        self.assertNear(bosses[0]["length"], 10.0)
+
+    def test_planted_edge_notch(self):
+        data = measure(self.folder / "notch.step")
+        self.assertEqual([(f["kind"], f["concave"], f["sweep_deg"]) for f in data["cylinders"]], [("arc", True, 180.0)])
+
+    def test_two_solids_and_gap_between(self):
+        data = measure(self.folder / "two_blocks.step")
+        self.assertEqual(data["solid_count"], 2)
+        self.assertEqual(len(data["solids"]), 2)
+        for solid in data["solids"]:
+            self.assertNear(solid["volume_mm3"], 500.0)
+        self.assertEqual([(g["width"], g["axis"]) for g in data["gaps"]], [(1.5, "X")])
+        self.assertNear(data["walls"]["min_thickness"], 5.0)
+
+    def test_errors_exit_nonzero(self):
+        not_step = self.folder / "not_a_step.step"
+        not_step.write_text("hello\n", encoding="utf-8")
+        for path, words in ((self.folder / "missing.step", "not found"), (not_step, "cannot measure"),
+                            (self.folder / "face_only.step", "no solid")):
+            result = run_tool(path)
+            self.assertNotEqual(result.returncode, 0, path)
+            self.assertIn(words, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
