@@ -1,60 +1,75 @@
 # 3D 列印工作室
 
-在 Codex 或 Claude Code 開啟整個 `cad-workshop` 資料夾。可以直接用中文說「新增模型：桌邊集線座」或「修改 desk-cable-clip，把線槽加寬 1 mm」。每個設計開一個對話最容易追蹤，同一件作品換對話時說出名稱即可接續。
+用中文描述想做的東西，由 Claude Code 或 Codex 畫出可以 3D 列印的零件。AI 會先問清楚用途和尺寸，再建模、量測，最後交給你可以拿去 Bambu Studio 切片的 STEP 檔和預覽圖。你不需要會 CAD 或寫程式。
+
+可以這樣說：
+
+- 「新增模型：桌邊集線座」
+- 「我要做放遙控器的收納盒」
+- 「修改 desk-cable-clip，把線槽加寬 1 mm」
+
+## 開始前要準備
+
+- **Claude Code 或 Codex**，已可以正常使用。
+- **一台 Windows 電腦**。目前只在 Windows 11 上驗證過；macOS 和 Linux 尚未測試。
+- **約 750 MB 的下載量**。第一次初始化會安裝建模工具 text-to-cad，第一次建模時再下載 CAD 核心。
+- 選用：[Blender](https://www.blender.org/download/)（製作有機外形時使用）、[Bambu Studio](https://bambulab.com/en/download/studio)（切片時使用）。
 
 ## 第一次使用
 
-用已可使用的 Codex 或 Claude Code 開啟範本根目錄，說 **「幫我初始化建模工作室」**。以下步驟供 AI 執行，也可手動操作。命令以 Windows PowerShell 為例。
+1. 取得這個資料夾：在 GitHub 頁面按 **Code › Download ZIP** 解壓縮，或用 Git 下載：
 
-1. 確認 `python --version` 可用。工作室以 Python 3.11 以上執行，Windows 也可將下方命令的 `python` 換成 `py -3`。首次缺少 Python 時，向使用者說明後依官方安裝方式處理。[Python 下載](https://www.python.org/downloads/)
-2. 執行 `python tools/check_setup.py`，列出 Python、CAD CLI 版本，以及能找到的 Blender 和 Bambu Studio。若軟體裝在自訂目錄，依實際路徑確認。Blender 在製作有機外形時使用，Bambu Studio 在切片時使用。[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
-3. 若缺少 `cad` 或目前 AI 工具的 text-to-cad 插件，列出要安裝的項目，取得同意後依上游對應平台的步驟安裝。命令列與插件要分別確認。CLI 已可用時可執行 `cad doctor` 診斷核心，在使用中的 AI 工具確認插件是否已啟用。上游的一鍵安裝會安裝或更新 CLI、插件和相關工具。安裝後依提示重開終端或 AI 工具。[text-to-cad 官方安裝說明](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md)
-4. 執行 `python tools/check_setup.py --smoke`。它會使用本機 CAD 服務建模，第一次執行可能需連網下載 CAD 核心。程式將測試板匯出到系統暫存目錄，再直接從 STEP 量測。成功會顯示 `STEP OK`、30 × 20 × 4 mm、通孔直徑 6 mm、1 個實體。程式結束後清除暫存 STEP。失敗時回報實際錯誤，修正後重跑。
-5. 將已知的印表機、噴嘴與材料填入 `config/workshop.json`，待確認欄位保留 null。之後可說「我要做放遙控器的收納盒」開始建模。也可手動建立一件新作品。
+   ```powershell
+   git clone https://github.com/TheTsungYing/ai-cad-workshop.git
+   ```
 
-可重現的版本參考為 Windows、Python 3.12.10 與 `cad 0.11.23`。其他組合請以當次 STEP 測試的回讀結果確認。
+2. 在 Claude Code 或 Codex 開啟 `ai-cad-workshop` 資料夾。
+3. 說 **「幫我初始化建模工作室」**。
 
-```sh
-python tools/new_model.py desk-cable-clip "桌邊集線座"
-```
+接著 AI 會：
 
-整個 `models/` 由 Git 忽略。建立第一件作品時會自動產生該目錄。參考圖、設計尺寸、原始碼、正式交付版本與試印紀錄都在這裡，請用自己的備份方式保存。
+- 檢查電腦上的 Python、建模工具，以及有沒有 Blender 和 Bambu Studio；
+- 列出缺少的項目，**每一項安裝前都先問你**；
+- 問你的印表機、噴嘴、常用材料和成型尺寸，記在這台電腦的設定裡；
+- 建一塊 30 × 20 × 4 mm、中間有 6 mm 孔的測試板，匯出後再讀回量測。量得正確就代表初始化完成。
 
-工作室的共用規則載入隨附的需求訪談技能，Codex 和 Claude Code 都能直接讀取。技能來自 Matt Pocock 的 `mattpocock/skills`，採用 MIT 授權。[上游 grilling](https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md) · [隨附授權](skills/grilling/LICENSE)
+有一件事可能要你親手做：text-to-cad 的安裝命令要在**一般的 PowerShell 視窗**執行，不要在 Claude 桌面版裡的終端執行，否則安裝的檔案可能留在 App 自己的資料夾，其他程式找不到。AI 遇到這種情況會把命令給你貼上。另外，若 Windows 11 開著「智慧型應用程式控制」（Smart App Control），CAD 核心會被擋下；關閉它之後只能重灌 Windows 才能再開啟，要不要關由你決定。兩者的說明見 [text-to-cad 官方安裝說明](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#what-it-needs)。
+
+AI 執行的完整步驟和建模命令在 [docs/setup.md](docs/setup.md)，想自己操作也可以照著做。
+
+## 平常怎麼用
+
+- **一個設計開一個對話**，比較容易追蹤。之後換對話時說出名稱或識別碼就能接續，例如「繼續做 desk-cable-clip」。名稱可能指向兩個設計時，AI 會列出來讓你選。
+- **做有功能的零件前，AI 會先問幾輪問題**：要放什麼、怎麼拿取、要承受多少重量、怎樣算做好了。它把結論整理成需求文件，你確認後才開始建模。小修改只問這次變更相關的部分。
+- **每次建模或修改後，回覆裡會附一個預覽網址**。在瀏覽器打開可以旋轉、點選零件、加註記，之後的修改會自動更新到同一頁。
+- **正式交付時建立一個版本**，例如 `r001`，裡面有 STEP 檔、預覽圖、說明這版量測結果與待確認事項的 `release.md`，以及重建這版用的原始程式快照。舊版本都會保留。你在 Bambu Studio 存的切片專案放在該版的 `bambu/` 資料夾。
+- **試印後告訴 AI 結果**（哪裡太緊、哪裡太鬆），它會記在試印紀錄，下一版依此修改。
 
 ## 到哪裡找檔案
 
 | 要找的東西 | 位置 |
 | --- | --- |
 | AI 工作規則 | `AGENTS.md`，Claude Code 透過 `CLAUDE.md` 引入 |
+| 初始化步驟與建模命令 | `docs/setup.md` |
+| 共用的設備預設 | `config/workshop.json` |
+| 這台電腦的印表機設定 | `config/workshop.local.json`（初始化時建立，不進 Git） |
 | 新模型的初始文件 | `templates/model/` |
-| 某個模型的尺寸與設備例外 | `models/<id>/model.json` |
+| 版本說明的範本 | `templates/release.md` |
+| 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |
 | 已儲存的 Bambu 切片專案 | `models/<id>/releases/rNNN/bambu/*.3mf` |
 | 試印結果 | `models/<id>/print-log.md` |
+| 做完一版的完整範例 | `examples/desk-cable-clip/`（說明見 `examples/README.md`） |
 
-## text-to-cad 的建模與匯出
+## 你的設計要自己保存
 
-每個 `models/<id>/` 都是可獨立操作的 CAD 專案。以已建立、且已有 `src/clip.py` 模型腳本的集線座為例，從工作室根目錄執行以下 PowerShell 命令。第一次使用先備妥 text-to-cad 執行環境。
+所有作品都在 `models/` 裡，這個資料夾被本專案的 Git 忽略，更新工作室時不會被覆蓋，但也**沒有任何版本紀錄或備份**。
 
-```powershell
-Set-Location models/desk-cable-clip
-cad server start
-cad run src/clip.py
-```
+建議把 `models/` 做成你自己的私人 Git 儲存庫：可以跟 AI 說「把 models 資料夾設成我自己的 Git 儲存庫，每次交付新版本時提交」，需要時再推送到你在 GitHub 等處建立的私人儲存庫。另外也定期把整個 `models/` 複製到雲端硬碟或外接硬碟。
 
-一般 `@model` 建模成功會回報文件 ID 與預覽頁面。將這次輸出的集線座 ID 填入下方命令，先確認零件名稱與外尺寸，再寫出試作檔。
+## 來源與授權
 
-```powershell
-$modelId = Read-Host "貼上目標模型的文件 ID"
-cad model inspect $modelId
-cad model export $modelId work/clip.step
-cad model snapshot $modelId work/clip.png
-```
-
-正式交付時，從這次已核對的模型產生新版本。假設版本為 `r001`，CAD 幾何檔會在 `releases/r001/desk-cable-clip_r001.step`。若另外匯出幾何 3MF，可叫 `desk-cable-clip_r001.geometry.3mf`。在 Bambu Studio 選好機型、調整擺盤和支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
-
-工作室的 `model.json` 由建模程式讀取；`workshop.json` 供 AI 查閱設備偏好。Bambu Studio 的實際機型與耗材設定由該切片專案保存。工具的目錄範例與指令可查 [上游專案配置](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/project-layout.md) 及 [上游匯出說明](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/exports.md)。
-
-例如盒身與盒蓋一起設計，兩件放在同一模型下，輸出時以 `body` 和 `lid` 命名。若從這個盒子衍生出要獨立維護的另一款，為新款建立識別碼並在需求檔註明來源版本。模型目錄在第一次新增時自動建立。
+- 建模使用 [text-to-cad](https://github.com/earthtojake/text-to-cad)（`cad` 命令列與 AI 工具插件）。
+- 需求訪談技能 `skills/grilling/SKILL.md` 來自 Matt Pocock 的 [mattpocock/skills](https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md)，採用 MIT 授權（[隨附授權](skills/grilling/LICENSE)）。Claude Code 和 Codex 不會自動載入這個資料夾；工作室規則在開始新的功能件時指向這個檔案，兩種工具都會照著讀取。
+- 本工作室範本的授權見 [LICENSE](LICENSE)。

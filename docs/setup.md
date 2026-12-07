@@ -1,0 +1,238 @@
+# 首次初始化與 CAD 命令
+
+使用者說「幫我初始化建模工作室」時，AI 依本頁的步驟執行；也可以自己照著做。命令以 Windows PowerShell 為例，從工作室根目錄（`ai-cad-workshop`）執行。
+
+原則：
+
+- 先檢查、再回報。把找到的版本和缺少的項目一次列給使用者。
+- 安裝或更新任何軟體前，說明要裝什麼、從哪裡來、大約多大，取得使用者同意後才進行。
+- 每一步都看實際輸出判斷成敗。失敗時回報原始錯誤訊息，修正後重跑該步驟。
+- 以第 4 步測試件的 STEP 回讀結果作為初始化完成的驗收。
+
+## 1. 確認 Python
+
+```powershell
+python --version
+```
+
+成功：顯示 `Python 3.10` 或更新版本。
+
+Windows 若 `python` 找不到或版本太舊，試 `py -3 --version`；可用時，本頁所有 `python` 都換成 `py -3`。兩者都沒有時，向使用者說明需要安裝 Python 3.10 以上，取得同意後依 [Python 官方下載頁](https://www.python.org/downloads/) 安裝，安裝後重開終端。
+
+這裡的 Python 只執行 `tools/` 下兩個不需額外套件的小程式。建模時 `cad run` 使用 text-to-cad 自己管理的 Python，與此無關。
+
+## 2. 檢查工具
+
+```powershell
+python tools/check_setup.py
+```
+
+它依序列出：
+
+| 輸出 | 意思 |
+| --- | --- |
+| `Python 3.x.y` | 目前執行的 Python 版本；低於 3.10 會另行標示 |
+| `Blender (optional): ...` | 找到的 Blender 位置，或 `not found ...`。只有製作有機外形時需要 |
+| `Bambu Studio (optional): ...` | 找到的 Bambu Studio 位置，或 `not found ...`。切片時使用 |
+| `cad 0.11.xx` | text-to-cad 命令列的版本 |
+| `Note: this workshop was verified with cad 0.11.23; found ...` | 版本與參考版本不同。這是提示，不是錯誤；第 4 步的測試才是判準 |
+| `Missing cad on PATH ...` | 沒有安裝 cad，進行第 3 步 |
+| `Setup incomplete, missing: ...` | 列出所有缺項，程式以失敗結束 |
+
+程式會先跑完所有檢查再回報，所以一次就能看到全部缺項。Blender 或 Bambu Studio 裝在自訂目錄時可能顯示找不到，請使用者確認實際位置即可，它們不影響初始化結果。下載頁：[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
+
+## 3. 安裝 text-to-cad（缺少時）
+
+text-to-cad 有兩個部分，要分別確認：
+
+- **命令列 `cad`**：第 2 步有顯示版本即已安裝。可再執行 `cad doctor` 檢查它的資料夾、CAD 核心與服務，最後一行會說明下一步該做什麼。
+- **目前 AI 工具裡的 text-to-cad 插件**：在使用中的 AI 工具確認插件已啟用，例如 Claude Code 的插件清單裡有 `text-to-cad`，或 Codex 的 Plugins 裡已安裝 text-to-cad。
+
+兩者都在就跳到第 4 步。缺任何一項時，先把下列事項告訴使用者，取得同意後再安裝。內容依 [text-to-cad 官方安裝說明](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md)：
+
+- Windows 的一鍵安裝命令，在**一般的 PowerShell 或 Windows Terminal 視窗**執行：
+
+  ```powershell
+  irm https://www.texttocad.dev/install.ps1 | iex
+  ```
+
+- 不要在 Windows 市集安裝的 App 裡的終端執行，例如 Claude 桌面版內的終端。Windows 可能把這類 App 中命令寫出的檔案留在 App 自己的資料夾，其他終端和程式找不到。AI 若在這類環境中執行，請使用者自己開一個 PowerShell 視窗貼上命令。
+- 它會安裝或更新 uv，以 `uv tool install` 安裝 cad 並加入使用者 PATH；已有 cad 時會更新到最新版。
+- 它會在電腦上找到的**每個** AI 工具（Claude Code、Codex、Cursor、Gemini CLI 等）安裝或更新插件，並開啟插件自動更新。
+- 下載量：cad 約 130 MB；第一次建模時再下載 CAD 核心約 620 MB，合計約 750 MB。
+- Windows 11 若開啟「智慧型應用程式控制」（Smart App Control），CAD 核心會被擋下，所有 `cad` 命令失敗並出現 `ImportError: DLL load failed while importing OCP`。它沒有個別例外；關閉位置在 設定 › 隱私權與安全性 › Windows 安全性 › 應用程式與瀏覽器控制 › 智慧型應用程式控制設定。**關閉後只能重灌 Windows 才能再開啟**，這是使用者自己的決定；另一條路是在 WSL 中使用。詳見上游的 [What it needs](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#what-it-needs)。
+
+只想裝某一個 AI 工具的插件、或一鍵安裝失敗時，依上游 [Install by hand](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#install-by-hand) 的對應段落手動安裝。
+
+安裝後：
+
+1. 重開終端與 AI 工具，讓新的 PATH 和插件生效。
+2. 重跑 `python tools/check_setup.py`，確認顯示 cad 版本。
+3. 執行 `cad doctor`，依最後一行的提示處理。
+
+若 cad 回報 `uv left files in an app's private folder: ...`，表示之前曾在市集 App 的終端裡執行過 uv。照訊息在檔案總管刪除該資料夾（在該 App 裡刪除無效），再從一般 PowerShell 重新安裝。
+
+## 4. 測試件驗收
+
+```powershell
+python tools/check_setup.py --smoke
+```
+
+它先做第 2 步的檢查，再：
+
+1. 若 cad 服務沒有在執行，先執行 `cad server start`；
+2. 建一塊 30 × 20 × 4 mm、中央有 6 mm 通孔的測試板；
+3. 匯出 STEP 到系統暫存目錄，再把 STEP 讀回來量測；
+4. 刪除暫存檔；若服務是它啟動的，最後執行 `cad server stop`。
+
+第一次執行需要連網下載 CAD 核心，可能要幾分鐘。成功時最後顯示：
+
+```text
+STEP OK: 30.000 x 20.000 x 4.000 mm, through bore 6.000 mm, 1 solid
+```
+
+這一行就是初始化的驗收：尺寸、孔徑與實體數量都是從匯出的 STEP 量得的。沒有這一行、或程式以 `Setup check failed:` 結束時，把完整輸出回報給使用者。常見原因：
+
+- `DLL load failed while importing OCP`：Smart App Control，見第 3 步。
+- 下載核心失敗：檢查網路後重跑。
+- 其他錯誤：執行 `cad doctor`，依它最後一行的建議處理後重跑。
+
+## 5. 記錄設備
+
+詢問使用者：
+
+- 印表機機型
+- 噴嘴直徑（mm）
+- 常用材料（例如 PLA、PETG）
+- 成型尺寸 X × Y × Z（mm）；知道機型時可查官方規格後請使用者確認
+- 常用層高（mm），不確定可留空
+
+寫入 `config/workshop.local.json`（此檔不進 Git），格式同 `config/workshop.local.example.json`：
+
+```json
+{
+  "print_defaults": {
+    "printer": "Bambu Lab A1",
+    "nozzle_mm": 0.4,
+    "filament": ["PLA", "PETG"],
+    "build_volume_mm": [256, 256, 256],
+    "layer_height_mm": null
+  }
+}
+```
+
+不知道的欄位填 `null`，表示待確認。設定的優先順序：`config/workshop.json`（共用，預設全為 null）< `config/workshop.local.json`（這台電腦的設備）< 各模型 `model.json` 的 `print_overrides`。
+
+完成後告訴使用者可以開始，例如說「新增模型：桌邊集線座」或「我要做放遙控器的收納盒」。
+
+## 參考版本
+
+本工作室在 Windows 11、cad 0.11.23 上驗證。text-to-cad 約每兩三天發布一個修正版，插件也會自動更新，所以本機版本常會和參考版本不同；第 2 步只會顯示提示，是否可用以第 4 步的 STEP 回讀結果為準。macOS 與 Linux 尚未測試。
+
+## 建模與匯出
+
+以下是 AI 建模時使用的命令，供需要時手動操作。每個 `models/<id>/` 是一個獨立的 CAD 專案，命令都從該資料夾執行，相對路徑以它為起點。以已用 `python tools/new_model.py desk-cable-clip "桌邊集線座"` 建立的集線座為例。這裡的腳本是簡化示意；完整做完一版的實例見 [examples/desk-cable-clip/](../examples/desk-cable-clip/)。
+
+### 模型腳本
+
+`models/desk-cable-clip/model.json` 的尺寸：
+
+```json
+{
+  "name": "桌邊集線座",
+  "parameters_mm": {
+    "clip_width": 30,
+    "clip_depth": 20,
+    "clip_thickness": 4,
+    "cable_hole_diameter": 6
+  },
+  "print_overrides": {}
+}
+```
+
+`models/desk-cable-clip/src/clip.py`：
+
+```python
+import json
+from pathlib import Path
+
+import build123d as bd
+from cad import model
+
+MODEL_DIR = Path(__file__).resolve().parents[1]
+
+
+@model
+def clip():
+    settings = json.loads((MODEL_DIR / "model.json").read_text(encoding="utf-8"))
+    p = settings["parameters_mm"]
+    body = bd.Box(p["clip_width"], p["clip_depth"], p["clip_thickness"])
+    body -= bd.Cylinder(p["cable_hole_diameter"] / 2, p["clip_thickness"])
+    body.label = "clip"
+    return body
+
+
+if __name__ == "__main__":
+    clip()
+```
+
+- `model.json` 以腳本自身位置定位，並在 `@model` 函式內讀取。如此從哪個目錄執行都讀到同一檔，改了 `model.json` 也會觸發重建。
+- 最後兩行不可省略。只有呼叫 `clip()` 才會建模；少了它，`cad run` 不報錯也不建任何東西。
+
+### 建模
+
+```powershell
+Set-Location models/desk-cable-clip
+cad server start
+cad run src/clip.py
+```
+
+`cad server start` 每次開機後執行一次即可，`cad server status` 可確認服務狀態。服務沒有執行時，其他命令會顯示 ``the cad server is not running: run `cad server start` ``。成功的輸出類似：
+
+```text
+built src/clip.py::clip cold in 4.55s: bodies 1 run; 6 misses, 0 hits; ...
+  parts 1 · bounds 30 × 20 × 4 mm · joints 0 · sequences 0
+  id: 71997b58-e5da-5e00-a8c7-b48a17a8b6d0
+  view: http://127.0.0.1:3245/71997b58-e5da-5e00-a8c7-b48a17a8b6d0?token=...
+```
+
+- `id:` 是文件 ID，之後的命令都用它。ID 由腳本路徑和函式名稱決定，重跑時不變；換了腳本位置或函式名稱才會變。
+- `view:` 是即時預覽網址，交給使用者在瀏覽器開啟。之後每次重跑，已開啟的頁面會自動更新。
+- 先核對 `parts` 和 `bounds` 是否符合設計。
+- **沒有 `id:` 行就是沒有建出任何模型**，即使命令沒有報錯；檢查腳本最後是否呼叫了 `@model` 函式。
+
+### 核對、匯出、預覽圖、可印性
+
+在 PowerShell 先把 ID 存入變數（換成這次輸出的 ID）：
+
+```powershell
+$id = "71997b58-e5da-5e00-a8c7-b48a17a8b6d0"
+cad model inspect $id
+cad model export $id work/r001/desk-cable-clip_r001.step work/r001/desk-cable-clip_r001.geometry.3mf
+cad model snapshot $id work/r001/desk-cable-clip_r001.png
+cad model dfm $id --process printing --technology fdm
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `cad model inspect` | 零件名稱、外尺寸、體積 |
+| `cad model export` | 依副檔名寫出檔案（`.step`、`.stl`、`.3mf` 等），可一次寫多個 |
+| `cad model snapshot` | 存一張預覽圖 |
+| `cad model dfm ... --process printing --technology fdm` | FDM 可印性檢查。最後一行 `OK` 為通過、`FAILED` 為有錯誤；`info:` 和警告逐項看過。已知設備時加 `--build-volume 256x256x256`、`--layer-height 0.2`、`--nozzle 0.4` |
+
+### 交付
+
+1. 匯出和核對都在 `work/` 下的暫存目錄進行（上例為 `work/r001/`）。
+2. 全部核對完成後，建立新的版本目錄 `releases/r001/`（已存在就用下一個號碼），把檔案複製進去並核對：
+   - `releases/r001/desk-cable-clip_r001.step`
+   - `releases/r001/desk-cable-clip_r001.geometry.3mf`（需要幾何 3MF 時）
+   - `releases/r001/desk-cable-clip_r001.png`
+   - `releases/r001/release.md`，由 `templates/release.md` 開始填寫
+   - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
+3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
+
+試片或局部件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。同一模型下的多個零件（例如盒身與盒蓋）以零件名稱命名輸出，例如 `body`、`lid`。
+
+### 與上游的差異
+
+上游的目錄範例和匯出說明見 [專案配置](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/project-layout.md) 與 [匯出](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/exports.md)。上游預設把輸出放在 `STEP/`、`STL/`、`3MF/` 等資料夾；本工作室改用 `work/`（暫存）和 `releases/rNNN/`（正式交付），兩者衝突時以工作室規則（`AGENTS.md`）為準。
