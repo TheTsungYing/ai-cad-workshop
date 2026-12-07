@@ -147,12 +147,24 @@ jobs:
       - name: Rebuild worked example
         id: example
         working-directory: examples/desk-cable-clip
-        # The bounds line is "60 × 22 × 12 mm"; \D{1,8} tolerates a mangled "×".
+        # Only the id line is relied on: cad prints the "parts · bounds" summary
+        # on a fresh build but not when the engine cache already holds the model.
         run: >-
           python ../../.github/scripts/expect.py
-          --match "60\D{1,8}22\D{1,8}12 mm"
           --output "id=(?m)^\s*id:\s*(\S+)"
           -- cad run src/clip.py
+
+      - name: Export the example to STEP
+        run: cad model export ${{ steps.example.outputs.id }} "${{ runner.temp }}/clip-check.step"
+
+      # Size and solid count come from the exported file, read back with the
+      # workshop's own tool, so they do not depend on cad's console wording.
+      - name: Measure the exported STEP
+        run: >-
+          python .github/scripts/expect.py
+          --match "solid_count.:\s*1"
+          --match "size.:\s*\[\s*60\.0,\s*22\.0,\s*12\.0\s*\]"
+          -- cad run tools/measure_step.py "${{ runner.temp }}/clip-check.step" --json
 
       - name: Printability check (FDM, 0.4 mm nozzle)
         run: >-
