@@ -1,0 +1,186 @@
+# Automated checks for the workshop template.
+#
+# fast: stdlib unit tests (cad-dependent tests skip themselves), byte-compile of
+#       tools/ and JSON validity, on Linux and Windows with Python 3.10 (the
+#       minimum tools/check_setup.py accepts).
+# cad:  installs uv and the newest cad from PyPI the way upstream documents a
+#       by-hand install (`uv tool install cad`, docs/install.md in
+#       earthtojake/text-to-cad), then runs the smoke test, the full test suite
+#       with the cad server up, the worked example and its FDM printability check.
+#       The weekly run exists to catch upstream cad releases that break the
+#       template, so cad is never pinned here.
+#
+# Every command of the cad job was run locally in PowerShell on Windows 11 with
+# cad 0.11.22. Not reproducible locally, so unverified until the first run on
+# GitHub: a fresh `uv tool install cad` on a clean runner (which Python uv picks
+# for cad), the cold ~620 MB kernel download, the cache paths and restore on
+# windows-latest, and the runner's console code page (see expect.py).
+
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+  # Upstream: CI (set by GitHub) turns off cad's update check and telemetry
+  # notice; DO_NOT_TRACK turns telemetry off; NO_COLOR keeps logs plain.
+  DO_NOT_TRACK: "1"
+  NO_COLOR: "1"
+
+jobs:
+  fast:
+    name: fast (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - name: Unit tests (cad-dependent tests skip without cad)
+        run: python -m unittest discover -s tests -v
+
+      - name: Byte-compile tools
+        run: python -m py_compile tools/*.py
+
+      - name: JSON files parse
+        run: |
+          python - <<'EOF'
+          import glob, json
+          files = sorted(glob.glob("config/*.json")) + ["templates/model/model.json"]
+          for name in files:
+              with open(name, encoding="utf-8") as handle:
+                  json.load(handle)
+              print("ok", name)
+          EOF
+
+  cad:
+    name: cad (windows-latest)
+    runs-on: windows-latest
+    # A cold run downloads cad (~130 MB) and its kernel (~620 MB); builds are short.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      # The workshop tools run on the minimum supported Python; cad brings its
+      # own (it needs 3.11+ and uv finds or downloads one for it).
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Install cad (upstream by-hand install)
+        run: |
+          uv tool install cad
+          # Stands in for `uv tool update-shell`, which only edits the user's
+          # profile and does not reach later steps.
+          uv tool dir --bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Versions and cache location
+        id: version
+        run: |
+          cad --version
+          $cad = ((cad --version) -split '\s+')[-1]
+          # cad doctor's "python  3.12.15 (...)" line: the Python uv chose for cad.
+          $doctor = cad doctor | Out-String
+          $python = if ($doctor -match '(?m)^\s*python\s+(\d+\.\d+)') { $Matches[1] } else { 'unknown' }
+          $reference = python -c "import ast, pathlib; t = ast.parse(pathlib.Path('tools/check_setup.py').read_text(encoding='utf-8')); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'REFERENCE_CAD'))"
+          $cache = cad cache dir
+          "cad=$cad" >> $env:GITHUB_OUTPUT
+          "python=$python" >> $env:GITHUB_OUTPUT
+          "reference=$reference" >> $env:GITHUB_OUTPUT
+          "cache=$cache" >> $env:GITHUB_OUTPUT
+          "cad $cad on Python $python; workshop reference $reference; cad cache $cache"
+
+      # cad keeps the kernel environment under its cache folder
+      # (%USERPROFILE%\.cache\cad\base\<hash>, per `cad doctor`), built from the
+      # cad version. Keying on the installed version means a new cad release
+      # always gets its own entry; restore-keys still seed shared downloads.
+      - name: Cache cad kernel
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.version.outputs.cache }}
+          key: cad-${{ runner.os }}-py${{ steps.version.outputs.python }}-${{ steps.version.outputs.cad }}
+          restore-keys: |
+            cad-${{ runner.os }}-py${{ steps.version.outputs.python }}-
+
+      - name: cad doctor
+        run: cad doctor
+
+      - name: Smoke test (builds and reads back a STEP)
+        run: python .github/scripts/expect.py --match "STEP OK" -- python tools/check_setup.py --smoke
+
+      - name: Start cad server
+        run: cad server start
+
+      - name: Unit tests with cad
+        run: python -m unittest discover -s tests -v
+
+      - name: Rebuild worked example
+        id: example
+        working-directory: examples/desk-cable-clip
+        # The bounds line is "60 × 22 × 12 mm"; \D{1,8} tolerates a mangled "×".
+        run: >-
+          python ../../.github/scripts/expect.py
+          --match "60\D{1,8}22\D{1,8}12 mm"
+          --output "id=(?m)^\s*id:\s*(\S+)"
+          -- cad run src/clip.py
+
+      - name: Printability check (FDM, 0.4 mm nozzle)
+        run: >-
+          python .github/scripts/expect.py --last-line "^OK\b"
+          -- cad model dfm ${{ steps.example.outputs.id }} --process printing --technology fdm --nozzle 0.4
+
+      - name: Stop cad server
+        if: always()
+        run: |
+          if (Get-Command cad -ErrorAction SilentlyContinue) { cad server stop }
+          exit 0
+
+      - name: Report tested cad version
+        if: always() && github.event_name == 'schedule' && steps.version.outputs.cad != ''
+        env:
+          CAD_VERSION: ${{ steps.version.outputs.cad }}
+          REFERENCE: ${{ steps.version.outputs.reference }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          $same = $env:CAD_VERSION -eq $env:REFERENCE
+          $verdict = if ($same) { "same as the reference" } else { "**differs from the reference** - update REFERENCE_CAD in tools/check_setup.py once this passes" }
+          @(
+            "## cad version tested",
+            "",
+            "| | version |",
+            "|---|---|",
+            "| tested (newest on PyPI) | $env:CAD_VERSION |",
+            "| reference (tools/check_setup.py) | $env:REFERENCE |",
+            "",
+            "Tested version is $verdict. Job status so far: $env:OUTCOME."
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
