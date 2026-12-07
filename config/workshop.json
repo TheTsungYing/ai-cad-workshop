@@ -2,8 +2,8 @@
   "units": "mm",
   "slicer": "Bambu Studio",
   "print_defaults": {
-    "printer": null,
-    "nozzle_mm": null,
-    "filament": null
+    "printer": "Bambu Lab A1",
+    "nozzle_mm": 0.4,
+    "filament": ["PLA", "PETG"]
   }
 }
