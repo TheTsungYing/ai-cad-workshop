@@ -1,12 +1,17 @@
 """Check workshop tools. Use --smoke to build, export and read back a test STEP."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+
+MIN_PYTHON = (3, 10)
+REFERENCE_CAD = "0.11.23"
 
 
 def find_app(command, windows_pattern, mac_path):
@@ -21,14 +26,56 @@ def find_app(command, windows_pattern, mac_path):
     return None
 
 
+def version_tuple(text):
+    return tuple(int(part) for part in text.split("."))
+
+
+def report_cad_version(cad):
+    output = subprocess.run([cad, "--version"], check=True, capture_output=True, text=True).stdout.strip()
+    print(output, flush=True)
+    found = output.split()[-1] if output else ""
+    try:
+        newer = version_tuple(found) > version_tuple(REFERENCE_CAD)
+    except ValueError:
+        return
+    if found != REFERENCE_CAD:
+        print(f"Note: this workshop was verified with cad {REFERENCE_CAD}; found {found} "
+              f"({'newer' if newer else 'older'}). The smoke test (--smoke) is the real check.", flush=True)
+
+
+def server_running(cad):
+    result = subprocess.run([cad, "server", "status", "--json"], check=True, capture_output=True, text=True)
+    try:
+        return json.loads(result.stdout) is not None
+    except ValueError:
+        return "not running" not in result.stdout
+
+
+def smoke_test(cad):
+    started = not server_running(cad)
+    if started:
+        print("Starting the cad server for the smoke test", flush=True)
+        subprocess.run([cad, "server", "start"], check=True)
+    try:
+        fixture = Path(__file__).resolve().with_name("setup_plate.py")
+        with TemporaryDirectory(prefix="cad-workshop-check-") as folder:
+            output = Path(folder) / "setup.step"
+            subprocess.run([cad, "run", str(fixture), str(output)], cwd=folder, check=True)
+    finally:
+        if started:
+            print("Stopping the cad server started by this check", flush=True)
+            subprocess.run([cad, "server", "stop"], check=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true", help="run the CAD test using a temporary STEP")
     args = parser.parse_args()
+    missing = []
     print("Python", sys.version.split()[0], flush=True)
-    if sys.version_info < (3, 11):
-        print("Use Python 3.11 or newer for this setup.")
-        return 1
+    if sys.version_info < MIN_PYTHON:
+        print("Use Python {}.{} or newer for the workshop tools.".format(*MIN_PYTHON))
+        missing.append("Python")
     for name, location in (
         ("Blender", find_app("blender", "Blender Foundation/Blender */blender.exe",
                              "/Applications/Blender.app/Contents/MacOS/Blender")),
@@ -37,16 +84,16 @@ def main():
     ):
         print(f"{name} (optional): {location or 'not found on PATH or in a standard location'}")
     cad = shutil.which("cad")
-    if not cad:
-        print("Missing cad on PATH. See README for text-to-cad installation.")
+    if cad:
+        report_cad_version(cad)
+    else:
+        print("Missing cad on PATH. See docs/setup.md for text-to-cad installation.")
+        missing.append("cad")
+    if missing:
+        print("Setup incomplete, missing: " + ", ".join(missing))
         return 1
-    sys.stdout.flush()
-    subprocess.run([cad, "--version"], check=True)
     if args.smoke:
-        fixture = Path(__file__).resolve().with_name("setup_plate.py")
-        with TemporaryDirectory(prefix="cad-workshop-check-") as folder:
-            output = Path(folder) / "setup.step"
-            subprocess.run([cad, "run", str(fixture), str(output)], cwd=folder, check=True)
+        smoke_test(cad)
     return 0
 
 

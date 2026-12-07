@@ -6,9 +6,22 @@ from pathlib import Path
 import re
 import shutil
 from tempfile import TemporaryDirectory
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+STALE_STAGING_SECONDS = 10 * 60
+
+
+def remove_stale_staging(models):
+    """Remove .new-* folders left by an interrupted run; recent ones may belong to a running one."""
+    cutoff = time.time() - STALE_STAGING_SECONDS
+    for folder in models.glob(".new-*"):
+        try:
+            if folder.is_dir() and folder.stat().st_mtime < cutoff:
+                shutil.rmtree(folder)
+        except OSError:
+            pass
 
 
 def main():
@@ -17,7 +30,8 @@ def main():
     parser.add_argument("name", help="Display name for this model")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", args.id):
-        parser.error("Use lowercase letters, numbers and hyphen-separated words.")
+        parser.error("Start with a lowercase letter, then use lowercase letters, numbers "
+                     "and single hyphens between words, for example desk-cable-clip.")
     if re.fullmatch(r"con|prn|aux|nul|(?:com|lpt)[0-9]", args.id):
         parser.error("Choose an ID that is valid on Windows.")
     if not args.name.strip():
@@ -25,6 +39,7 @@ def main():
 
     models = ROOT / "models"
     models.mkdir(exist_ok=True)
+    remove_stale_staging(models)
     target = models / args.id
     if target.exists():
         parser.error(f"Model already exists: {target}")

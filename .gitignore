@@ -12,6 +12,9 @@ __pycache__/
 # Blender autosave backups. Keep the versioned .blend models.
 *.blend[0-9]*
 
+# Each workshop's own printer settings; see config/workshop.local.example.json.
+/config/workshop.local.json
+
 # Local credentials, development settings and OS metadata.
 .env
 .env.*
