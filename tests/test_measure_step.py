@@ -2,20 +2,28 @@
 
 Skips when cad is not on PATH or the cad server is not running. Run from the repository root:
     python -m unittest discover -s tests -p "test_measure_step.py" -v
+
+With REBUILT_CLIP_STEP set, also check that export and require a working cad server.
 """
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from check_setup import server_running
+
 TOOL = ROOT / "tools" / "measure_step.py"
 EXAMPLE = ROOT / "examples" / "desk-cable-clip" / "releases" / "r001" / "desk-cable-clip_r001.step"
 CAD = shutil.which("cad")
+REBUILT_CLIP = os.environ.get("REBUILT_CLIP_STEP")
 
 # Planted parts with known geometry, so the checker is shown to report what is really there.
 FIXTURES = textwrap.dedent("""
@@ -40,6 +48,9 @@ FIXTURES = textwrap.dedent("""
     a = bd.Box(10, 10, 5).moved(bd.Location((-5.75, 0, 0)))
     b = bd.Box(10, 10, 5).moved(bd.Location((5.75, 0, 0)))
     bd.export_step(bd.Compound([a, b]), str(out / "two_blocks.step"))
+    # An open 4 mm slot in one solid; the same empty space can import differently in an assembly.
+    slot = bd.Box(4, 12, 6).moved(bd.Location((0, 0, 2)))
+    bd.export_step(bd.Box(12, 10, 8) - slot, str(out / "slotted_block.step"))
     # A 6 mm bore cut as two half cylinders without merging, so the kernel keeps it in several patches.
     plate = bd.Box(30, 20, 4).wrapped
     for keep in (bd.Keep.BOTTOM, bd.Keep.TOP):
@@ -50,17 +61,6 @@ FIXTURES = textwrap.dedent("""
     # A STEP with a face but no solid.
     bd.export_step(bd.Face.make_rect(10, 10), str(out / "face_only.step"))
 """)
-
-
-def server_running():
-    try:
-        result = subprocess.run([CAD, "server", "status", "--json"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    try:
-        return json.loads(result.stdout) is not None
-    except ValueError:
-        return "not running" not in result.stdout
 
 
 def run_tool(step, *extra, cwd=None):
@@ -79,10 +79,16 @@ def of_kind(data, kind):
     return [f for f in data["cylinders"] if f["kind"] == kind]
 
 
-@unittest.skipUnless(CAD and server_running(), "needs cad on PATH and a running cad server (cad server start)")
 class MeasureStepTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        try:
+            if not CAD or not server_running(CAD):
+                raise RuntimeError("needs cad on PATH and a running cad server (cad server start)")
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            if REBUILT_CLIP:
+                raise
+            raise unittest.SkipTest(str(error)) from error
         cls.temp = tempfile.TemporaryDirectory(prefix="measure-step-test-")
         cls.folder = Path(cls.temp.name)
         script = cls.folder / "fixtures.py"
@@ -102,12 +108,18 @@ class MeasureStepTest(unittest.TestCase):
         self.assertAlmostEqual(value, expected, delta=tol)
 
     def test_example_clip(self):
-        data = measure(EXAMPLE)
+        paths = [EXAMPLE]
+        if REBUILT_CLIP:
+            paths.append(Path(REBUILT_CLIP).resolve())
+        for path in paths:
+            with self.subTest(step=str(path)):
+                self.assert_example_clip(measure(path))
+
+    def assert_example_clip(self, data):
         self.assertEqual(data["solid_count"], 1)
         self.assertTrue(data["valid"])
         for value, expected in zip(data["bounds"]["size"], (60, 22, 12)):
             self.assertNear(value, expected)
-        self.assertNear(data["volume_mm3"], 12994.8, 0.1)
         channels = of_kind(data, "channel")
         self.assertEqual(len(channels), 3)
         self.assertEqual(sorted(c["center"][0] for c in channels), [-18.0, 0.0, 18.0])
@@ -127,6 +139,7 @@ class MeasureStepTest(unittest.TestCase):
         self.assertEqual(sorted(g["center"][0] for g in gaps), [-18.0, 0.0, 18.0])
         for g in gaps:
             self.assertNear(g["width"], 4.0)
+        self.assertNear(data["volume_mm3"], 12994.8, 0.1)
 
     def test_human_output_from_another_folder(self):
         relative = EXAMPLE.relative_to(ROOT / "examples" / "desk-cable-clip")
@@ -181,6 +194,11 @@ class MeasureStepTest(unittest.TestCase):
             self.assertNear(solid["volume_mm3"], 500.0)
         self.assertEqual([(g["width"], g["axis"]) for g in data["gaps"]], [(1.5, "X")])
         self.assertNear(data["walls"]["min_thickness"], 5.0)
+
+    def test_gap_within_single_solid(self):
+        data = measure(self.folder / "slotted_block.step")
+        self.assertEqual(data["solid_count"], 1)
+        self.assertEqual([(g["width"], g["axis"]) for g in data["gaps"]], [(4.0, "X")])
 
     def test_errors_exit_nonzero(self):
         not_step = self.folder / "not_a_step.step"

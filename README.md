@@ -81,7 +81,7 @@
 > text-to-cad 的安裝命令要在**一般的 PowerShell 視窗**執行，不要在 Claude 桌面版裡的終端執行，否則安裝的檔案可能留在 App 自己的資料夾，其他程式找不到。AI 遇到這種情況會把命令給你貼上。
 
 > [!WARNING]
-> 若 Windows 11 開著「智慧型應用程式控制」（Smart App Control），CAD 核心會被擋下。關閉它之後只能重灌 Windows 才能再開啟，要不要關由你決定。見 [text-to-cad 官方安裝說明](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#what-it-needs)。
+> 若 Windows 11 回報 CAD 核心的 DLL 遭封鎖，先依[初始化說明](docs/setup.md#3-安裝-text-to-cad缺少時)確認原因。智慧型應用程式控制的可用選項取決於裝置與 Windows 更新狀態。[Microsoft 常見問題](https://support.microsoft.com/zh-tw/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 
 AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，想自己操作也可以照著做。
 

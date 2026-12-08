@@ -9,12 +9,6 @@
 #       with the cad server up, the worked example and its FDM printability check.
 #       The weekly run exists to catch upstream cad releases that break the
 #       template, so cad is never pinned here.
-#
-# Every command of the cad job was run locally in PowerShell on Windows 11 with
-# cad 0.11.22. Not reproducible locally, so unverified until the first run on
-# GitHub: a fresh `uv tool install cad` on a clean runner (which Python uv picks
-# for cad), the cold ~620 MB kernel download, the cache paths and restore on
-# windows-latest, and the runner's console code page (see expect.py).
 
 name: check
 
@@ -141,9 +135,6 @@ jobs:
       - name: Start cad server
         run: cad server start
 
-      - name: Unit tests with cad
-        run: python -m unittest discover -s tests -v
-
       - name: Rebuild worked example
         id: example
         working-directory: examples/desk-cable-clip
@@ -157,14 +148,10 @@ jobs:
       - name: Export the example to STEP
         run: cad model export ${{ steps.example.outputs.id }} "${{ runner.temp }}/clip-check.step"
 
-      # Size and solid count come from the exported file, read back with the
-      # workshop's own tool, so they do not depend on cad's console wording.
-      - name: Measure the exported STEP
-        run: >-
-          python .github/scripts/expect.py
-          --match "solid_count.:\s*1,"
-          --match "size.:\s*\[\s*60\.0,\s*22\.0,\s*12\.0\s*\]"
-          -- cad run tools/measure_step.py "${{ runner.temp }}/clip-check.step" --json
+      - name: Unit tests with cad, including both archived and rebuilt STEP files
+        env:
+          REBUILT_CLIP_STEP: ${{ runner.temp }}/clip-check.step
+        run: python -m unittest discover -s tests -v
 
       - name: Printability check (FDM, 0.4 mm nozzle)
         run: >-

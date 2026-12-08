@@ -258,17 +258,16 @@ def plane_pairs(shape):
             moved = b["face"].moved(bd.Location(shift))
             if not boxes_overlap(a["box"], moved.bounding_box()):
                 continue
-            try:
-                overlap = [f for f in (a["face"] & moved).faces() if f.area > TOL]
-            except Exception:
+            projection = a["face"] & moved
+            if projection is None:
                 continue
+            overlap = [f for f in projection.faces() if f.area > TOL]
             for region in overlap:
                 direction = a["n"] if dist > 0 else -a["n"]
                 prism = bd.extrude(region, amount=abs(dist), dir=direction)
-                try:
-                    inside = sum(s.volume for s in (shape & prism).solids())
-                except Exception:
-                    continue
+                # A disjoint Solid returns None; a Compound may return an empty Compound.
+                intersection = shape & prism
+                inside = 0.0 if intersection is None else sum(s.volume for s in intersection.solids())
                 full = prism.volume
                 center = region.center() + direction * (abs(dist) / 2)
                 item = {"width" if dist > 0 else "thickness": r3(abs(dist)),

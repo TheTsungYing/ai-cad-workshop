@@ -44,11 +44,20 @@ def report_cad_version(cad):
 
 
 def server_running(cad):
-    result = subprocess.run([cad, "server", "status", "--json"], check=True, capture_output=True, text=True)
+    result = subprocess.run([cad, "server", "status", "--json"], capture_output=True,
+                            encoding="utf-8", errors="replace", timeout=60)
     try:
-        return json.loads(result.stdout) is not None
-    except ValueError:
-        return "not running" not in result.stdout
+        status = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        status = result.stdout.strip()
+    if result.returncode == 0:
+        if status is None or status == "the cad server is not running":
+            return False
+        if isinstance(status, dict) and status.get("ok") is True:
+            return True
+    detail = status.get("error") if isinstance(status, dict) else None
+    detail = detail or result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}"
+    raise RuntimeError(f"could not determine cad server status: {detail}")
 
 
 def smoke_test(cad):
@@ -100,5 +109,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(f"Setup check failed: {error}")

@@ -60,7 +60,7 @@ text-to-cad 有兩個部分，要分別確認：
 - 它會安裝或更新 uv，以 `uv tool install` 安裝 cad 並加入使用者 PATH；已有 cad 時會更新到最新版。
 - 它會在電腦上找到的**每個** AI 工具（Claude Code、Codex、Cursor、Gemini CLI 等）安裝或更新插件，並開啟插件自動更新。
 - 下載量：cad 約 130 MB；第一次建模時再下載 CAD 核心約 620 MB，合計約 750 MB。
-- Windows 11 若開啟「智慧型應用程式控制」（Smart App Control），CAD 核心會被擋下，所有 `cad` 命令失敗並出現 `ImportError: DLL load failed while importing OCP`。它沒有個別例外；關閉位置在 設定 › 隱私權與安全性 › Windows 安全性 › 應用程式與瀏覽器控制 › 智慧型應用程式控制設定。**關閉後只能重灌 Windows 才能再開啟**，這是使用者自己的決定；另一條路是在 WSL 中使用。詳見上游的 [What it needs](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#what-it-needs)。
+- Windows 11 若出現 `ImportError: DLL load failed while importing OCP`，先核對 Windows 是否同時回報「智慧型應用程式控制」封鎖該 DLL。若已確認封鎖，可選擇在 WSL 執行 CAD。若考慮調整系統保護，先在「Windows 安全性 › 應用程式與瀏覽器控制」查看本機可用選項，再由使用者決定。部分已更新裝置可直接重新啟用這項保護，其他裝置可能需要重設。[text-to-cad 安裝說明](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#what-it-needs) · [Microsoft 常見問題](https://support.microsoft.com/zh-tw/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 
 只想裝某一個 AI 工具的插件、或一鍵安裝失敗時，依上游 [Install by hand](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#install-by-hand) 的對應段落手動安裝。
 
@@ -93,7 +93,7 @@ STEP OK: 30.000 x 20.000 x 4.000 mm, through bore 6.000 mm, 1 solid
 
 這一行就是初始化的驗收：尺寸、孔徑與實體數量都是從匯出的 STEP 量得的。沒有這一行、或程式以 `Setup check failed:` 結束時，把完整輸出回報給使用者。常見原因：
 
-- `DLL load failed while importing OCP`：Smart App Control，見第 3 步。
+- `DLL load failed while importing OCP`：依第 3 步核對是否有 Windows 封鎖訊息。
 - 下載核心失敗：檢查網路後重跑。
 - 其他錯誤：執行 `cad doctor`，依它最後一行的建議處理後重跑。
 
