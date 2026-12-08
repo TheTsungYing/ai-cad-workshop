@@ -6,8 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import tempfile
-import time
 import unittest
 
 
@@ -150,7 +150,7 @@ class PrintSettingsTest(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual(set(data), {"model", "model_json", "effective", "sources", "unresolved",
                                      "id_placeholder", "dfm_commands", "unmapped_filaments",
-                                     "printer_file", "printer_dfm_commands"})
+                                     "printer_file", "printer_projects", "printer_dfm_commands"})
         self.assertEqual(data["model"], "part")
         self.assertEqual(data["unresolved"], ["printer", "layer_height_mm"])
         argv = data["dfm_commands"][0]["argv"]
@@ -180,8 +180,6 @@ class PrintSettingsTest(unittest.TestCase):
     def test_printer_file_from_newest_release(self):
         self.local(nozzle_mm=0.4, build_volume_mm=[256, 256, 256], layer_height_mm=0.2)
         model = self.model({})
-        old = self.write(model.parent / "releases/r002/bambu/a1_old.3mf", "x")
-        os.utime(old, (time.time() - 100, time.time() - 100))
         self.write(model.parent / "releases/r002/bambu/a1_new.3mf", "x")
         self.write(model.parent / "releases/r001/bambu/a1_r001.3mf", "x")
         (model.parent / "releases/r010").mkdir()  # newest release, no project saved
@@ -193,6 +191,50 @@ class PrintSettingsTest(unittest.TestCase):
         self.assertNotIn("--build-volume", argv)
         self.assertIn("--layer-height", argv)
         self.assertIn("--printer", ps.format_text(result))
+
+    def test_multiple_projects_list_choices_without_guessing(self):
+        model = self.model({})
+        projects = ["releases/r002/bambu/A1 final.3mf", "releases/r002/bambu/A1 fit.3mf"]
+        for path in reversed(projects):
+            self.write(model.parent / path, "x")
+        self.write(model.parent / "releases/r001/bambu/previous.3mf", "x")
+        code, output, _ = self.run_cli("part", "--json")
+        self.assertEqual(code, 0)
+        result = json.loads(output)
+        self.assertEqual(result["printer_projects"], projects)
+        self.assertIsNone(result["printer_file"])
+        self.assertEqual(result["printer_dfm_commands"], [])
+        text = ps.format_text(result)
+        for project in projects:
+            self.assertIn("--printer " + ps.shell_argument(project), text)
+        self.assertNotIn("cad model dfm", text)
+
+    def test_explicit_project_and_quoted_command(self):
+        model = self.model({})
+        project = "releases/r001/bambu/user's fit test.3mf"
+        file = self.write(model.parent / project, "x")
+        self.write(model.parent / "releases/r002/bambu/final.3mf", "x")
+        for arg in (project, str(file)):
+            with self.subTest(arg=arg):
+                code, out, _ = self.run_cli("part", "--printer", arg, "--json")
+                self.assertEqual(code, 0)
+                result = json.loads(out)
+                self.assertEqual(result["printer_file"], project)
+                argv = result["printer_dfm_commands"][0]["argv"]
+                self.assertEqual(argv[argv.index("--printer") + 1], project)
+                command = next(line.strip() for line in ps.format_text(result).splitlines()
+                               if line.startswith("  cad model dfm"))
+                if os.name == "nt":
+                    self.assertIn("--printer 'releases/r001/bambu/user''s fit test.3mf'", command)
+                else:
+                    self.assertEqual(shlex.split(command), argv)
+
+    def test_missing_explicit_project_does_not_fall_back(self):
+        model = self.model({})
+        self.write(model.parent / "releases/r001/bambu/other.3mf", "x")
+        code, _, err = self.run_cli("part", "--printer", "missing.3mf")
+        self.assertEqual(code, 1)
+        self.assertIn("missing.3mf", err)
 
 
 if __name__ == "__main__":

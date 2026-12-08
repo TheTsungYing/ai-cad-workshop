@@ -232,6 +232,8 @@ python ../../tools/print_settings.py desk-cable-clip
 | `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明 |
 | `tools/print_settings.py` | 依 `print_overrides` > `workshop.local.json` > `workshop.json` 列出有效設備設定與來源，並印出可直接執行的 `cad model dfm` 命令（每種耗材一行，待確認的欄位不帶入） |
 
+設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
+
 組裝 STEP 的圓孔會標出所屬實體編號與圓柱段長度。兩片各厚 3 mm 的板子若各有一個 Ø4 mm 孔，報告會列出兩筆孔位。兩孔同軸、等徑、首尾相接，且整個孔徑沿軸向穿出組裝件的路徑暢通時，另列一條長 6 mm 的貫通孔。JSON 中各孔的 `solid_index` 對應 `solids` 的編號，組裝貫通孔列在 `assembly_bores`。
 
 ### 交付

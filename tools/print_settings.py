@@ -4,6 +4,7 @@
     python tools/print_settings.py desk-cable-clip     # id under models/, then examples/
     python tools/print_settings.py models/my-part      # or a model folder, or its model.json
     python tools/print_settings.py desk-cable-clip --json
+    python tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"
 
 Each key of `print_defaults` is taken from the first layer that gives it a non-null value:
 the model's `print_overrides` > config/workshop.local.json > config/workshop.json.
@@ -13,8 +14,10 @@ A null in a higher layer falls through to the next layer; a key null everywhere 
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import sys
 
 
@@ -140,22 +143,27 @@ def format_number(value):
     return str(value)
 
 
-def newest_printer_file(model_dir):
-    """Newest Bambu Studio 3MF in the newest release that has one, as a model-relative path."""
+def printer_projects(model_dir, selected=None):
+    """Return the requested project, or the choices in the newest release with saved projects."""
+    if selected is not None:
+        path = (model_dir / selected).resolve()
+        if path.suffix.lower() != ".3mf" or not path.is_file():
+            raise SettingsError(f"expected a saved Bambu Studio .3mf file at {path}")
+        return [show_path(path, model_dir)]
     releases = []
-    for folder in (Path(model_dir) / "releases").glob("r*"):
+    for folder in (model_dir / "releases").glob("r*"):
         match = re.fullmatch(r"r(\d+)", folder.name)
         if match and folder.is_dir():
             releases.append((int(match.group(1)), folder))
     for _, folder in sorted(releases, reverse=True):
-        files = [f for f in (folder / "bambu").glob("*.3mf") if f.is_file()]
+        files = sorted(f.relative_to(model_dir).as_posix() for f in (folder / "bambu").glob("*")
+                       if f.suffix.lower() == ".3mf" and f.is_file())
         if files:
-            newest = max(files, key=lambda f: (f.stat().st_mtime, f.name))
-            return newest.relative_to(model_dir).as_posix()
-    return None
+            return files
+    return []
 
 
-def resolve(config_dir, model_json=None, root=ROOT):
+def resolve(config_dir, model_json=None, root=ROOT, printer=None):
     """Resolve the settings layers and return the result as one JSON-ready dict."""
     config_dir = Path(config_dir)
     layers = []
@@ -193,7 +201,10 @@ def resolve(config_dir, model_json=None, root=ROOT):
     common = machine + layer
 
     # With --printer the 3MF supplies nozzle and build volume; flags given would win over it.
-    printer_file = newest_printer_file(Path(model_json).parent) if model_json is not None else None
+    if printer is not None and model_json is None:
+        raise SettingsError("give the model id or folder with --printer")
+    projects = printer_projects(Path(model_json).parent, printer) if model_json is not None else []
+    printer_file = projects[0] if len(projects) == 1 else None
     printer_common = layer
 
     dfm_commands, printer_commands, unmapped = [], [], []
@@ -218,6 +229,7 @@ def resolve(config_dir, model_json=None, root=ROOT):
         "dfm_commands": dfm_commands,
         "unmapped_filaments": unmapped,
         "printer_file": printer_file,
+        "printer_projects": projects,
         "printer_dfm_commands": printer_commands,
     }
 
@@ -236,6 +248,15 @@ def show_value(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def shell_argument(arg):
+    if os.name != "nt":
+        return shlex.quote(arg)
+    if re.fullmatch(r"[\w./:-]+", arg):
+        return arg
+    # PowerShell accepts typographic single quotes as string delimiters too.
+    return "'" + re.sub("['‘’‚‛]", lambda match: match[0] * 2, arg) + "'"
+
+
 def format_text(result):
     lines = []
     if result["model"]:
@@ -250,23 +271,26 @@ def format_text(result):
         line = f"  {key:<{width}}  {text:<{value_width}}" + (f"  [{source}]" if source else "")
         lines.append(line.rstrip())
     lines.append("")
-    lines.append(f"dfm check, from the model folder, with {ID_PLACEHOLDER} the id `cad run` printed:")
-    for command in result["dfm_commands"]:
-        lines.append("  " + " ".join(command["argv"]))
+    if len(result["printer_projects"]) > 1:
+        lines.append("Multiple Bambu Studio projects found. Rerun with --printer and the project for this print:")
+        for project in result["printer_projects"]:
+            lines.append("  --printer " + shell_argument(project))
+    else:
+        if result["printer_file"]:
+            lines.append(f"Using Bambu Studio project {result['printer_file']} for nozzle and build volume.")
+        lines.append(f"dfm check, from the model folder, with {ID_PLACEHOLDER} the id `cad run` printed:")
+        for command in result["printer_dfm_commands"] or result["dfm_commands"]:
+            lines.append("  " + " ".join(shell_argument(arg) for arg in command["argv"]))
     flags = {"nozzle_mm": "--nozzle", "build_volume_mm": "--build-volume",
              "layer_height_mm": "--layer-height", "filament": "--material"}
+    if result["printer_projects"]:
+        del flags["nozzle_mm"], flags["build_volume_mm"]
     missing = [flags[key] for key in result["unresolved"] if key in flags]
     if missing:
         lines.append(f"Left off, to be confirmed: {', '.join(missing)}")
     for name in result["unmapped_filaments"]:
         lines.append(f"Filament {name!r} has no matching cad material: its command runs without "
                      f"--material (cad accepts: {', '.join(sorted(CAD_PLASTICS))})")
-    if result["printer_file"]:
-        lines.append("")
-        lines.append(f"Saved Bambu Studio project found: {result['printer_file']}. "
-                     "Per AGENTS.md use --printer instead:")
-        for command in result["printer_dfm_commands"]:
-            lines.append("  " + " ".join(command["argv"]))
     return "\n".join(lines)
 
 
@@ -275,10 +299,12 @@ def main(argv=None, root=ROOT):
     parser.add_argument("model", nargs="?",
                         help="model id (models/, then examples/), model folder, or model.json")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
+    parser.add_argument("--printer", metavar="PROJECT.3mf",
+                        help="use this Bambu Studio project (absolute path or relative to the model folder)")
     args = parser.parse_args(argv)
     try:
         model_json = find_model(args.model, root) if args.model else None
-        result = resolve(Path(root) / "config", model_json, root)
+        result = resolve(Path(root) / "config", model_json, root, printer=args.printer)
     except SettingsError as error:
         print(f"print_settings: error: {error}", file=sys.stderr)
         return 1
