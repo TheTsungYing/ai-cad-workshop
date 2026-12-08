@@ -244,6 +244,8 @@ python ../../tools/print_settings.py desk-cable-clip --measurements work/r001/me
 
 切片專案的機型、口徑或可用範圍與模型設定有差異，先說明差異，確認本次專案或設備後再採計 DFM 結果。幾何 3MF 缺設備資料時，切片條件標待確認。重印時用 `--printer` 指定本次實際專案。
 
+H2D 的切片專案可能記錄整個平台的寬度。設備與專案都選 H2D 時，用 `--mode single` 或 `--mode dual` 指定本次模式，尺寸檢查與 DFM 才能套用對應的可用範圍。模式未知時，能先確認超出平台的尺寸，平台內的擺放仍待確認。
+
 有多份定向 STEP 時，重複帶入 `--measurements` 即可把每件的檢查結果放進同一份快照。本次只有幾何、尚無適用切片專案時可用 `--no-project` 略過舊專案。
 
 將 `print-settings.json` 隨新版本保存。重印時從模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --compare releases/r001/print-settings.json`。本次臨時換機可加 `--device 小台`。只針對變動重查，例如換噴嘴要複驗薄壁與細節。舊版若沒有快照，參考當版 `release.md`，未記錄的欄位保留待確認。

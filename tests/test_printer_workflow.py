@@ -175,6 +175,27 @@ class PrinterWorkflowTest(unittest.TestCase):
         self.assertTrue(bad["slicer_settings"]["error"])
         self.assertFalse(bad["printer_dfm_commands"])
 
+    def test_h2d_project_platform_depends_on_print_mode(self):
+        self.add("H2D", "desk")
+        box = self.create()
+        project = box / "work" / "dual.3mf"
+        with ZipFile(project, "w") as z:
+            z.writestr("Metadata/project_settings.config", json.dumps({
+                "printer_model": "Bambu Lab H2D", "nozzle_diameter": ["0.4", "0.4"],
+                "printable_area": ["0x0", "350x0", "350x320", "0x320"], "printable_height": "325"}))
+        args = ("box", "--printer", project, "--size", 340, 20, 4)
+        pending = self.settings(*args)["size_checks"][-1]
+        self.assertEqual(pending["status"], "unknown")
+        self.assertTrue(pending["pending_mode"])
+        for mode, width in [("single", 325), ("dual", 300)]:
+            result = self.settings(*args, "--mode", mode)
+            check = result["size_checks"][-1]
+            self.assertEqual(check["excess_mm"], {"X": 340 - width})
+            self.assertEqual(result["printer_dfm_commands"][0]["argv"][-2:],
+                             ["--build-volume", f"{width}x320x325"])
+        self.assertEqual(self.settings("box", "--printer", project, "--size", 355, 20, 4)
+                         ["size_checks"][-1]["excess_mm"], {"X": 5})
+
     def test_reprint_one_time_device_and_separate_vs_one_piece(self):
         self.add("A1 mini", "mini")
         box = self.create()

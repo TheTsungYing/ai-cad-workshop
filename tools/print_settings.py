@@ -241,9 +241,16 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
             if material.upper() in recommended:
                 warnings.append(f"{spec['name']} 原廠不建議使用 {material}，請核對本次材料與設備。")
     project = None
+    mode_limits = None
     if printer_file:
         project = print_checks.inspect_project(Path(model_json).parent / printer_file, book)
-        warnings.extend(print_checks.project_warnings(project, effective, book))
+        mode_limits = print_checks.project_mode_limits(project, spec, mode, profile, book)
+        warnings.extend(print_checks.project_warnings(project, effective, book, mode_limits))
+        if mode_limits and mode_limits["limit_mm"]:
+            # DFM reads the whole platform from this 3MF. Pass the active mode's usable span.
+            span = "x".join(format_number(axis) for axis in mode_limits["limit_mm"])
+            for command in printer_commands:
+                command["argv"].extend(["--build-volume", span])
         if "error" in project:
             printer_commands = []
     result = {
@@ -267,6 +274,8 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
             result["print_mode"] = mode
     if project is not None:
         result["slicer_settings"] = project
+    if mode_limits:
+        result["slicer_mode_limits"] = mode_limits
     if warnings:
         result["warnings"] = warnings
     return result
@@ -316,7 +325,7 @@ def format_text(result):
             lines.append("  --printer " + shell_argument(project))
     else:
         if result["printer_dfm_commands"]:
-            lines.append(f"Bambu Studio project {result['printer_file']} supplies the nozzle and build volume."
+            lines.append(f"Checking with Bambu Studio project {result['printer_file']}."
                          " Resolve any equipment differences above before accepting this check.")
         lines.append(f"dfm check, from the model folder, with {ID_PLACEHOLDER} the id `cad run` printed:")
         for command in result["printer_dfm_commands"] or result["dfm_commands"]:

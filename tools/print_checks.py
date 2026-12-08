@@ -70,7 +70,23 @@ def inspect_project(path, book):
             "catalog_volume_mm": spec.get("build_volume_mm") if spec else None}
 
 
-def project_warnings(project, expected, book):
+def project_mode_limits(project, spec, mode, profile, book):
+    """A multi-nozzle project can describe the whole platform instead of one nozzle's reach."""
+    if not project.get("printer"):
+        return None
+    model_id, machine = printers.lookup(book, project["printer"])
+    if not machine or not machine.get("volumes_by_mode_mm"):
+        return None
+    modes = machine["volumes_by_mode_mm"]
+    selected = mode if spec and spec.get("id") == model_id else None
+    limit = None
+    if selected and project["build_volume_mm"]:
+        reach = profile.get("mode_volumes_mm", {}).get(selected, modes[selected])
+        limit = [min(frame, axis) for frame, axis in zip(project["build_volume_mm"], reach)]
+    return {"mode": selected, "modes_mm": modes, "limit_mm": limit}
+
+
+def project_warnings(project, expected, book, mode_limits=None):
     if "error" in project:
         return [project["error"]]
     warnings = []
@@ -86,8 +102,13 @@ def project_warnings(project, expected, book):
     volume = project["build_volume_mm"]
     if not volume:
         warnings.append("切片專案的可用矩形尺寸待確認，請在切片軟體檢查擺放。")
-    elif expected["build_volume_mm"] and volume != expected["build_volume_mm"]:
-        warnings.append(f"模型設定範圍 {expected['build_volume_mm']} mm，切片專案為 {volume} mm。")
+    if mode_limits:
+        if not mode_limits["mode"]:
+            warnings.append(f"{project['printer']} 切片專案記錄的是整個平台，請確認本次噴嘴模式。"
+                            f"各模式原廠範圍（mm）：{mode_limits['modes_mm']}")
+        volume = mode_limits["limit_mm"]
+    if volume and expected["build_volume_mm"] and volume != expected["build_volume_mm"]:
+        warnings.append(f"模型設定範圍 {expected['build_volume_mm']} mm，切片專案本次可用範圍為 {volume} mm。")
     if expected["filament"] and project["filament_types"]:
         available = {s.casefold() for s in project["filament_types"]}
         if all(s.casefold() not in available for s in expected["filament"]):
@@ -122,7 +143,7 @@ def measured_parts(path, separate, root):
 
 def snapshot(result):
     fields = ("model", "printer_profile", "print_mode", "effective", "sources", "unresolved", "specifications",
-              "printer_file", "printer_projects", "slicer_settings", "size_checks", "warnings")
+              "printer_file", "printer_projects", "slicer_settings", "slicer_mode_limits", "size_checks", "warnings")
     return {"format": 1, **{k: result[k] for k in fields if k in result}}
 
 
@@ -171,12 +192,23 @@ def assess(result, args, model_json, root):
         limits = [(effective["printer"] or "工作室設備", effective["build_volume_mm"])]
         if result.get("unconfirmed_factory_limit_mm"):
             limits.append(("原廠規格", result["unconfirmed_factory_limit_mm"]))
-        if result.get("slicer_settings"):
-            p = result["slicer_settings"]
-            limits.append(("切片專案", p.get("build_volume_mm")))
-            if not p.get("build_volume_mm") and p.get("catalog_volume_mm"):
-                limits.append((f"{p['printer']} 原廠", p["catalog_volume_mm"]))
-        result["size_checks"] = [fit(part, size, volume, device) for part, size in parts for device, volume in limits]
+        checks = []
+        project = result.get("slicer_settings")
+        modes = result.get("slicer_mode_limits")
+        for part, size in parts:
+            checks.extend(fit(part, size, volume, device) for device, volume in limits)
+            if not project:
+                continue
+            volume = modes["limit_mm"] if modes and modes["mode"] else project.get("build_volume_mm")
+            check = fit(part, size, volume, "切片專案")
+            if modes and not modes["mode"]:
+                check["device"] = "切片專案平台外框"
+                if check["status"] == "within":
+                    check.update(status="unknown", pending_mode=True)
+            checks.append(check)
+            if not project.get("build_volume_mm") and project.get("catalog_volume_mm"):
+                checks.append(fit(part, size, project["catalog_volume_mm"], f"{project['printer']} 原廠"))
+        result["size_checks"] = checks
     if args.compare:
         result["reprint_changes"] = compare(args.compare, result, root)
     if args.snapshot:
@@ -187,6 +219,8 @@ def describe(result):
     lines = []
     for check in result.get("size_checks", []):
         status = {"within": "此方向外尺寸在範圍內", "exceeds": "此方向超限", "unknown": "成型尺寸待確認"}[check["status"]]
+        if check.get("pending_mode"):
+            status = "噴嘴模式與可用範圍待確認"
         diff = "，".join(f"{axis} 多 {n:g} mm" for axis, n in check["excess_mm"].items())
         if check["unknown_axes"]:
             diff += " 待確認軸 " + "/".join(check["unknown_axes"])
