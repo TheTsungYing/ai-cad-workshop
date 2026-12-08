@@ -60,6 +60,23 @@ def server_running(cad):
     raise RuntimeError(f"could not determine cad server status: {detail}")
 
 
+def run_step_check(command, output):
+    """Stream the fixture's output and require both its STEP and its read-back result."""
+    verified = False
+    with subprocess.Popen(command, cwd=output.parent, stdout=subprocess.PIPE) as process:
+        for line in process.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            if line.startswith(b"STEP OK: "):
+                verified = True
+        if process.wait() != 0:
+            raise subprocess.CalledProcessError(process.returncode, command)
+    if not output.is_file() or output.stat().st_size == 0:
+        raise RuntimeError("cad run did not produce a non-empty setup STEP")
+    if not verified:
+        raise RuntimeError("the setup STEP was exported but the fixture did not report its read-back measurements")
+
+
 def smoke_test(cad):
     started = not server_running(cad)
     if started:
@@ -69,7 +86,7 @@ def smoke_test(cad):
         fixture = Path(__file__).resolve().with_name("setup_plate.py")
         with TemporaryDirectory(prefix="cad-workshop-check-") as folder:
             output = Path(folder) / "setup.step"
-            subprocess.run([cad, "run", str(fixture), str(output)], cwd=folder, check=True)
+            run_step_check([cad, "run", str(fixture), str(output)], output)
     finally:
         if started:
             print("Stopping the cad server started by this check", flush=True)
