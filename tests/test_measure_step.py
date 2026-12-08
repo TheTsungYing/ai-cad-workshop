@@ -51,6 +51,24 @@ FIXTURES = textwrap.dedent("""
     # An open 4 mm slot in one solid; the same empty space can import differently in an assembly.
     slot = bd.Box(4, 12, 6).moved(bd.Location((0, 0, 2)))
     bd.export_step(bd.Box(12, 10, 8) - slot, str(out / "slotted_block.step"))
+    # Two 3 mm plates, each with its own 4 mm bore. Keep their STEP solids separate.
+    on_bed = (bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN)
+    lower = bd.Box(12, 12, 3, align=on_bed) - bd.Cylinder(2, 8)
+    upper = lower.moved(bd.Location((0, 0, 3)))
+    blind = (bd.Box(12, 12, 4, align=on_bed) - bd.Cylinder(2, 6)).moved(bd.Location((0, 0, 3)))
+    peg = bd.Cylinder(0.3, 2).moved(bd.Location((1, 0, 3)))
+    stacks = {
+        "stacked": [lower, upper],
+        "offset": [lower, upper.moved(bd.Location((1, 0, 0)))],
+        "separated": [lower, upper.moved(bd.Location((0, 0, 0.0004)))],
+        "blind": [lower, blind],
+        "plugged": [lower, upper, peg],
+    }
+    for name, parts in stacks.items():
+        bd.export_step(bd.Compound(parts), str(out / (name + ".step")))
+    thin_lid = (bd.Box(12, 12, 2, align=on_bed) - bd.Cylinder(2, 8)).moved(bd.Location((0, 0, 3)))
+    tilted = bd.Compound(children=[lower, thin_lid]).moved(bd.Location((18, -7, 40), (21, 32, 44)))
+    bd.export_step(tilted, str(out / "tilted.step"))
     # A 6 mm bore cut as two half cylinders without merging, so the kernel keeps it in several patches.
     plate = bd.Box(30, 20, 4).wrapped
     for keep in (bd.Keep.BOTTOM, bd.Keep.TOP):
@@ -199,6 +217,44 @@ class MeasureStepTest(unittest.TestCase):
         data = measure(self.folder / "slotted_block.step")
         self.assertEqual(data["solid_count"], 1)
         self.assertEqual([(g["width"], g["axis"]) for g in data["gaps"]], [(4.0, "X")])
+
+    def test_stacked_plates_have_two_holes_and_one_passage(self):
+        step = self.folder / "stacked.step"
+        data = measure(step)
+        holes = sorted(of_kind(data, "hole"), key=lambda h: h["center"][2])
+        self.assertEqual([(h["diameter"], h["length"], h["center"][2]) for h in holes],
+                         [(4.0, 3.0, 1.5), (4.0, 3.0, 4.5)])
+        owners = [h["solid_index"] for h in holes]
+        self.assertEqual(set(owners), {0, 1})
+        for hole in holes:
+            solid = data["solids"][hole["solid_index"]]
+            self.assertNear(solid["bounds"]["min"][2], hole["center"][2] - 1.5)
+        self.assertEqual(data["assembly_bores"], [{
+            "solid_indices": owners, "diameter": 4.0, "length": 6.0, "center": [0.0, 0.0, 3.0],
+            "axis": "Z", "direction": [0.0, 0.0, 1.0],
+        }])
+        result = run_tool(step)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for index in owners:
+            self.assertIn(f"solid {index}: 1 x hole ⌀4.000 along Z, length 3.000", result.stdout)
+        self.assertIn(f"solids {owners[0]}, {owners[1]}: ⌀4.000 along Z, length 6.000", result.stdout)
+
+    def test_assembly_bore_requires_contact_alignment_and_clearance(self):
+        for name in ("offset", "separated", "blind", "plugged"):
+            with self.subTest(name=name):
+                data = measure(self.folder / (name + ".step"))
+                self.assertEqual(len({h["solid_index"] for h in of_kind(data, "hole")}), 2)
+                self.assertEqual(data["assembly_bores"], [])
+
+    def test_tilted_stack_with_unequal_plate_thickness(self):
+        data = measure(self.folder / "tilted.step")
+        holes = sorted(of_kind(data, "hole"), key=lambda h: h["length"])
+        self.assertEqual([h["length"] for h in holes], [2.0, 3.0])
+        passage, = data["assembly_bores"]
+        self.assertEqual(set(passage["solid_indices"]), {h["solid_index"] for h in holes})
+        self.assertEqual(passage["length"], 5.0)
+        self.assertEqual(passage["diameter"], 4.0)
+        self.assertEqual(passage["direction"], holes[0]["direction"])
 
     def test_errors_exit_nonzero(self):
         not_step = self.folder / "not_a_step.step"

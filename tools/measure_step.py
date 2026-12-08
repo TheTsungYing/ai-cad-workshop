@@ -5,9 +5,9 @@ Run inside the text-to-cad runtime, from any folder; a relative path is taken fr
     cad run tools/measure_step.py releases/r001/desk-cable-clip_r001.step
     cad run tools/measure_step.py releases/r001/desk-cable-clip_r001.step --json
 
-Reports solids, validity, bounding box and volume; cylindrical features (patches on one axis
-merged, then classified as hole, channel, boss, partial_boss or arc, with edge fillets and
-rounds listed apart as radii); gaps between facing parallel planes across empty space; and
+Reports solids, validity, bounding box and volume; cylindrical features of each solid (hole,
+channel, boss, partial_boss or arc, with edge fillets and rounds listed apart as radii);
+verified straight bores through touching solids; gaps between facing planes across empty space; and
 walls between opposite parallel planes across material. All lengths in mm, rounded to 0.001.
 """
 
@@ -88,7 +88,7 @@ def merge_intervals(intervals, gap=TOL):
 
 # ---------------------------------------------------------------- cylinders
 
-def cylinder_patches(shape):
+def cylinder_patches(shape, solid_index):
     patches = []
     for face in shape.faces().filter_by(bd.GeomType.CYLINDER):
         cyl = BRepAdaptor_Surface(face.wrapped).Cylinder()
@@ -101,6 +101,7 @@ def cylinder_patches(shape):
         mid, normal = surface_point_normal(face, um, vm)
         radial = mid - base - d * (mid - base).dot(d)
         patches.append({
+            "solid_index": solid_index,
             "face": face, "radius": cyl.Radius(), "dir": d, "base": base,
             "u": (u0, u1), "v": (v0, v1),
             "concave": normal.dot(radial.normalized()) < 0,  # normal toward the axis: material outside
@@ -166,8 +167,41 @@ def blends_tangentially(group, mapping):
     return checked > 0
 
 
-def cylindrical_features(shape):
-    patches = cylinder_patches(shape)
+def cylinder_sections(group):
+    """Merge split faces of a cylinder only within the solid that owns them."""
+    for solid_index, patches in grouped(group, lambda p: p["solid_index"]).items():
+        for lo, hi in merge_intervals([p["t"] for p in patches]):
+            members = [p for p in patches if p["t"][0] >= lo - TOL and p["t"][1] <= hi + TOL]
+            yield solid_index, lo, hi, members
+
+
+def through_bores(holes, base, direction, radius, solids, reach):
+    """Join touching bores on this axis only if their full diameter clears the assembly."""
+    if len(holes) < 2:
+        return []
+    passages = []
+    for lo, hi in merge_intervals([(start, end) for start, end, _ in holes]):
+        sections = sorted(h for h in holes if h[0] >= lo - TOL and h[1] <= hi + TOL)
+        owners = list(dict.fromkeys(index for _, _, index in sections))
+        if len(owners) < 2 or any(b[0] < a[1] - TOL for a, b in zip(sections, sections[1:])):
+            continue
+        # Extend beyond both sides of the assembly to catch blind ends, caps and pins.
+        plane = bd.Plane(origin=base + direction * (lo - reach), z_dir=direction)
+        probe = bd.Solid.make_cylinder(radius, hi - lo + 2 * reach, plane)
+        # Intersect placed solids separately; a nested compound can have its own transform.
+        for solid in solids:
+            obstruction = solid & probe
+            if obstruction is not None and obstruction.solids():
+                break
+        else:
+            passages.append({"solid_indices": owners, "diameter": r3(radius * 2),
+                             "axis": axis_name(direction), "direction": vec3(direction),
+                             "center": vec3(base + direction * ((lo + hi) / 2)), "length": r3(hi - lo)})
+    return passages
+
+
+def cylindrical_features(shape, solids, bounds):
+    patches = [p for i, solid in enumerate(solids) for p in cylinder_patches(solid, i)]
     axis_groups = []
     for patch in patches:
         for group in axis_groups:
@@ -181,16 +215,15 @@ def cylindrical_features(shape):
             axis_groups.append([patch])
 
     mapping = edge_face_map(shape)
-    features, fillets = [], {}
+    features, fillets, passages = [], {}, []
     for group in axis_groups:
         d, base = group[0]["dir"], group[0]["base"]
         for patch in group:
             face, (u0, u1), (v0, v1) = patch["face"], patch["u"], patch["v"]
             ts = [(surface_point_normal(face, (u0 + u1) / 2, v)[0] - base).dot(d) for v in (v0, v1)]
             patch["t"] = (min(ts), max(ts))
-        # Patches on one axis that overlap along it are one feature; coaxial features apart stay apart.
-        for lo, hi in merge_intervals([p["t"] for p in group]):
-            members = [p for p in group if p["t"][0] >= lo - TOL and p["t"][1] <= hi + TOL]
+        holes = []
+        for solid_index, lo, hi, members in cylinder_sections(group):
             e1, e2 = perpendicular_frame(d)
             coverage = circular_coverage([angle_interval(p, base, e1, e2) for p in members])
             turn = coverage / (2 * math.pi)
@@ -209,8 +242,11 @@ def cylindrical_features(shape):
                 key = (r3(radius), concave, sweep)
                 fillets[key] = fillets.get(key, 0) + 1
                 continue
+            if kind == "hole":
+                holes.append((lo, hi, solid_index))
             features.append({
                 "kind": kind,
+                "solid_index": solid_index,
                 "diameter": r3(2 * radius),
                 "axis": axis_name(d),
                 "direction": vec3(d),
@@ -221,10 +257,11 @@ def cylindrical_features(shape):
                 "concave": concave,
                 "faces": len(members),
             })
+        passages.extend(through_bores(holes, base, d, group[0]["radius"], solids, bounds.diagonal + TOL))
     features.sort(key=lambda f: (f["kind"], f["diameter"], f["axis"], f["center"]))
     fillet_list = [{"radius": r, "concave": c, "sweep_deg": s, "count": n}
                    for (r, c, s), n in sorted(fillets.items())]
-    return features, fillet_list
+    return features, fillet_list, passages
 
 
 # ---------------------------------------------------------------- planes
@@ -289,7 +326,8 @@ def measure(path):
     solids = shape.solids()
     if not solids:
         raise ValueError("no solid in the file (only surfaces, wires or an empty assembly)")
-    features, fillets = cylindrical_features(shape)
+    bounds = shape.bounding_box()
+    features, fillets, passages = cylindrical_features(shape, solids, bounds)
     gaps, walls = plane_pairs(shape)
     other = {}
     for face in shape.faces():
@@ -299,11 +337,12 @@ def measure(path):
         "file": str(path),
         "solid_count": len(solids),
         "valid": all(s.is_valid for s in solids),
-        "bounds": bbox_dict(shape.bounding_box()),
+        "bounds": bbox_dict(bounds),
         "volume_mm3": r3(sum(s.volume for s in solids)),
         "solids": [{"index": i, "valid": s.is_valid, "bounds": bbox_dict(s.bounding_box()),
                     "volume_mm3": r3(s.volume)} for i, s in enumerate(solids)],
         "cylinders": features,
+        "assembly_bores": passages,
         "fillets": fillets,
         "gaps": gaps,
         "walls": {"scope": "between opposite parallel planes with solid material all the way across",
@@ -341,12 +380,19 @@ def human(data):
                 s["index"], "valid" if s["valid"] else "INVALID", fmt(s["bounds"]["min"]),
                 fmt(s["bounds"]["size"]), s["volume_mm3"]))
     lines.append("Cylindrical features (centers at mid-length):" if data["cylinders"] else "Cylindrical features: none")
-    for (kind, dia, axis, length, sweep, concave), items in grouped(
-            data["cylinders"], lambda f: (f["kind"], f["diameter"], f["axis"], f["length"], f["sweep_deg"],
+    for (index, kind, dia, axis, length, sweep, concave), items in grouped(
+            data["cylinders"], lambda f: (f["solid_index"], f["kind"], f["diameter"], f["axis"], f["length"], f["sweep_deg"],
                                           f["concave"])).items():
         shape = "" if kind != "arc" else (" concave" if concave else " convex")
-        lines.append(f"  {len(items)} x {kind}{shape} ⌀{dia:.3f} along {axis}, length {length:.3f}, "
+        owner = f"solid {index}: " if data["solid_count"] > 1 else ""
+        lines.append(f"  {owner}{len(items)} x {kind}{shape} ⌀{dia:.3f} along {axis}, length {length:.3f}, "
                      f"{sweep:g} deg at {positions(items)}")
+    if data["solid_count"] > 1:
+        lines.append("Assembly through bores:" if data["assembly_bores"] else "Assembly through bores: none found")
+        for bore in data["assembly_bores"]:
+            owners = ", ".join(map(str, bore["solid_indices"]))
+            lines.append(f"  solids {owners}: ⌀{bore['diameter']:.3f} along {bore['axis']}, "
+                         f"length {bore['length']:.3f} at {fmt(bore['center'])}")
     if data["fillets"]:
         lines.append("Fillets/rounds (edge blends, not holes): " + ", ".join(
             "{} x R{:.3f} {} {:g} deg".format(f["count"], f["radius"], "concave" if f["concave"] else "convex",
