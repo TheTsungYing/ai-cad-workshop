@@ -19,7 +19,7 @@ python --version
 
 Windows 若 `python` 找不到或版本太舊，試 `py -3 --version`；可用時，本頁所有 `python` 都換成 `py -3`。兩者都沒有時，向使用者說明需要安裝 Python 3.10 以上，取得同意後依 [Python 官方下載頁](https://www.python.org/downloads/) 安裝，安裝後重開終端。
 
-這裡的 Python 只執行 `tools/` 下兩個不需額外套件的小程式。建模時 `cad run` 使用 text-to-cad 自己管理的 Python，與此無關。
+工作室的設備工具使用 Python 標準函式庫。建模時 `cad run` 使用 text-to-cad 自己管理的 Python。
 
 ## 2. 檢查工具
 
@@ -97,33 +97,26 @@ STEP OK: 30.000 x 20.000 x 4.000 mm, through bore 6.000 mm, 1 solid
 - 下載核心失敗：檢查網路後重跑。
 - 其他錯誤：執行 `cad doctor`，依它最後一行的建議處理後重跑。
 
-## 5. 記錄設備
+## 5. 記住常用印表機
 
-詢問使用者：
+先執行 `python tools/printers.py list`。已經登記的設備直接沿用。第一次只問「你平常用哪台印表機？也可以先跳過。」使用者說「拓竹 A1」就帶入原廠成型尺寸，噴嘴標成「原廠預設」，接著談作品。材料與實裝噴嘴等使用者提到，或確實影響作品時再補。跳過設備設定也能建模。
 
-- 印表機機型
-- 噴嘴直徑（mm）
-- 常用材料（例如 PLA、PETG）
-- 成型尺寸 X × Y × Z（mm）；知道機型時可查官方規格後請使用者確認
-- 常用層高（mm），不確定可留空
+以下為獨立操作範例，在工作室根目錄執行。名稱依使用者回答填寫。
 
-寫入 `config/workshop.local.json`（此檔不進 Git），格式同 `config/workshop.local.example.json`：
-
-```json
-{
-  "print_defaults": {
-    "printer": "Bambu Lab A1",
-    "nozzle_mm": 0.4,
-    "filament": ["PLA", "PETG"],
-    "build_volume_mm": [256, 256, 256],
-    "layer_height_mm": null
-  }
-}
+```powershell
+python tools/printers.py catalog "拓竹 A1"
+python tools/printers.py add "拓竹 A1" --name 家用
+python tools/printers.py edit 家用 --nozzle 0.6 --filament PETG
+python tools/printers.py add "A1 mini" --name 小台
+python tools/printers.py default 小台
+python tools/printers.py use desk-cable-clip 小台
 ```
 
-不知道的欄位填 `null`，表示待確認。設定的優先順序：`config/workshop.json`（共用，預設全為 null）< `config/workshop.local.json`（這台電腦的設備）< 各模型 `model.json` 的 `print_overrides`。
-
-完成後告訴使用者可以開始，例如說「新增模型：桌邊集線座」或「我要做放遙控器的收納盒」。
+- 第一台會成為預設機。可省略 `--name`，也可以替兩台同型機取不同名字。「以後用小台」改 `default`，新模型建立時會記住它。「這件用小台」用 `use`，只換指定模型，同時清掉先前指定的機型、噴嘴與機器範圍，保留材料與層高。「這件用 PETG」只改該模型的 `print_overrides.filament`。
+- 用 `catalog "Ender"` 可列出候選，再確認完整型號。表外機先查原廠，可用 `add "完整機型" --custom --source "https://..." --factory-volume X Y Z --factory-nozzle 0.4` 保存原廠資料。缺資料的選項可省略。只知道床面長寬時可填 `--factory-volume 250 220 "?"`，之後檢查只會把高度標成未知。
+- 實際範圍與原廠不同，說明兩組數字。使用者確認改裝或實測後，用 `edit 家用 --volume X Y Z --confirm-volume` 記住。H2D 用 `print_settings.py <id> --mode single` 或 `--mode dual` 指定本次模式，固定模式可用 `printers.py edit <名稱> --mode dual`。
+- 設備存在本機 `config/workshop.local.json`。舊式 `print_defaults` 仍有效。第一次登記同一款實機會帶入舊設定。未綁定的舊模型沿用舊資料；缺少紀錄時，等它需要列印再選機並用 `use` 記住。
+- `config/printer-catalog.json` 每款附原廠來源與核對日期。隨機噴嘴與支援的選配口徑分開記。實際材料依使用者選擇，層高、溫度與速度依本次切片設定。
 
 ## 參考版本
 
@@ -230,11 +223,30 @@ python ../../tools/print_settings.py desk-cable-clip
 | 命令 | 用途 |
 | --- | --- |
 | `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明 |
-| `tools/print_settings.py` | 依 `print_overrides` > `workshop.local.json` > `workshop.json` 列出有效設備設定與來源，並印出可直接執行的 `cad model dfm` 命令（每種耗材一行，待確認的欄位不帶入） |
+| `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令 |
 
 設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
 
 組裝 STEP 的圓孔會標出所屬實體編號與圓柱段長度。兩片各厚 3 mm 的板子若各有一個 Ø4 mm 孔，報告會列出兩筆孔位。兩孔同軸、等徑、首尾相接，且整個孔徑沿軸向穿出組裝件的路徑暢通時，另列一條長 6 mm 的貫通孔。JSON 中各孔的 `solid_index` 對應 `solids` 的編號，組裝貫通孔列在 `assembly_bores`。
+
+### 尺寸核對與重印
+
+設計前從根目錄執行 `python tools/print_settings.py <id> --size 280 10 4`，可看到預計擺放方向上哪一軸超出多少。可討論旋轉擺放，拆件或縮放需由使用者決定。
+
+交付時在模型資料夾執行以下範例，換成本版實際檔名。範例假設暫存目錄已建立。STEP 座標軸應對應預定列印方向；其他擺法要實際旋轉零件後重測，或在切片器驗證並記錄方向。
+
+```powershell
+cad run ../../tools/measure_step.py work/r001/clip.step --output-json work/r001/measurements.json
+python ../../tools/print_settings.py desk-cable-clip --measurements work/r001/measurements.json --snapshot work/r001/print-settings.json
+```
+
+整件列印查整體外尺寸。每個實體確定各自獨立列印時可加 `--separate`。一個列印件含多個實體，或各件需要不同擺法時，逐件回讀實際定向的 STEP。外尺寸在範圍內之後，禁印區、裙邊、支撐與同盤排列仍需在切片器確認。材料提醒要有原廠依據，卡扣手感留待試印。
+
+切片專案的機型、口徑或可用範圍與模型設定有差異，先說明差異，確認本次專案或設備後再採計 DFM 結果。幾何 3MF 缺設備資料時，切片條件標待確認。重印時用 `--printer` 指定本次實際專案。
+
+有多份定向 STEP 時，重複帶入 `--measurements` 即可把每件的檢查結果放進同一份快照。本次只有幾何、尚無適用切片專案時可用 `--no-project` 略過舊專案。
+
+將 `print-settings.json` 隨新版本保存。重印時從模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --compare releases/r001/print-settings.json`。本次臨時換機可加 `--device 小台`。只針對變動重查，例如換噴嘴要複驗薄壁與細節。舊版若沒有快照，參考當版 `release.md`，未記錄的欄位保留待確認。
 
 ### 交付
 
@@ -243,7 +255,7 @@ python ../../tools/print_settings.py desk-cable-clip
    - `releases/r001/desk-cable-clip_r001.step`
    - `releases/r001/desk-cable-clip_r001.geometry.3mf`（需要幾何 3MF 時）
    - `releases/r001/desk-cable-clip_r001.png`
-   - `releases/r001/release.md`，由 `templates/release.md` 開始填寫
+   - `releases/r001/release.md` 與本版 `print-settings.json`，說明由 `templates/release.md` 開始填寫
    - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
 3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
 

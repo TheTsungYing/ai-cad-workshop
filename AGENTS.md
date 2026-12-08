@@ -1,6 +1,6 @@
 # 3D 列印工作室規則
 
-使用者說「幫我初始化建模工作室」時，依 [docs/setup.md](docs/setup.md) 執行首次初始化。先回報本機工具和缺項，取得同意後才安裝或更新軟體。詢問使用者的印表機、噴嘴、材料與成型尺寸，寫入 `config/workshop.local.json`。第一次使用以測試件的 STEP 回讀結果驗收。
+使用者說「幫我初始化建模工作室」時，依 [docs/setup.md](docs/setup.md) 執行首次初始化。先回報本機工具和缺項，取得同意後才安裝或更新軟體。先查已記住的設備。首次只問機型，可跳過；依型號表帶入成型尺寸與原廠噴嘴，已知的實裝噴嘴、材料用 `tools/printers.py` 記在 `config/workshop.local.json`。第一次使用以測試件的 STEP 回讀結果驗收。
 
 本規則與上游 text-to-cad 的 `cad` 技能不同處，以本規則為準：
 
@@ -28,7 +28,9 @@
 
 ## 設定怎麼讀
 
-- 設備設定以 `python tools/print_settings.py [<id>]` 查詢，不手動合併。依同名欄位取用，優先順序為 `model.json` 的 `print_overrides` > `config/workshop.local.json` > `config/workshop.json`；`print_overrides` 為空物件表示全部沿用。公開的 `config/workshop.json` 保持通用值，使用者的實際設備只寫入不進版控的 `workshop.local.json`。null 表示待確認。記錄試印時使用當次實際設定。
+- 設備設定以 `python tools/print_settings.py [<id>]` 查詢。模型的 `print_overrides` 優先於綁定設備、原廠規格與通用設定。具名設備保存在不進版控的 `config/workshop.local.json`。新模型綁定當時的預設機，舊模型未綁定時沿用舊設定。單件換機用 `printers.py use`，更換預設機用 `printers.py default`。表外機型先查原廠，只在資料不足影響設計時補問。
+- 設計前用 `print_settings.py <id> --size X Y Z` 核對需求。交付前用 `--measurements` 讀取預定方向 STEP 的回讀 JSON，整件印查整件，分件印依各列印件核對。超限時回報方向及差值，由使用者決定改擺、拆件或改尺寸。尺寸正常時簡短回報，材料提醒附原廠依據，卡扣手感待試印。
+- 核對切片專案與機器的差異後再採計 DFM。用 `--snapshot` 在 `work/` 產生設備紀錄，隨新版本保存。重印用 `--compare` 和當版紀錄比對。操作範例見 [設定與交付說明](docs/setup.md)。
 - 每件作品的設計尺寸集中在 `model.json` 的 `parameters_mm`，欄位名稱描述其意義，例如 `lid_clearance_per_side`。數量、角度等另用明確標示單位的欄位。`model.json` 是本工作室約定：在 `@model` 函式內以腳本位置讀取，例如 `Path(__file__).resolve().parent.parent / "model.json"`，修改後重新建模並量測受影響的特徵。若要用預覽器直接編輯參數，先決定將相關尺寸移至腳本頂層的 `model.param`，每個尺寸只保留一處可編輯來源。
 - `brief.md` 記用途、配合物、實測依據、待量尺寸及驗收條件。把暫定值標示為假設；影響裝配且無從推定的尺寸先詢問。改一件模型的間隙，只更新該件設定。
 

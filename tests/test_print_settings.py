@@ -1,7 +1,6 @@
 """Tests for tools/print_settings.py; every case uses its own temporary repo layout."""
 
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -9,12 +8,9 @@ from pathlib import Path
 import shlex
 import tempfile
 import unittest
+from zipfile import ZipFile
+from tools import print_settings as ps
 
-
-TOOL = Path(__file__).resolve().parents[1] / "tools" / "print_settings.py"
-spec = importlib.util.spec_from_file_location("print_settings", TOOL)
-ps = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ps)
 
 NULLS = {"printer": None, "nozzle_mm": None, "filament": None,
          "build_volume_mm": None, "layer_height_mm": None}
@@ -33,6 +29,12 @@ class PrintSettingsTest(unittest.TestCase):
 
     def write(self, path, data):
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix == ".3mf":
+            with ZipFile(path, "w") as project:
+                project.writestr("Metadata/project_settings.config", json.dumps({"printer_model": "A1",
+                                 "nozzle_diameter": ["0.4"], "printable_height": "256",
+                                 "printable_area": ["0x0", "256x0", "256x256", "0x256"]}))
+            return path
         text = data if isinstance(data, str) else json.dumps(data)
         path.write_text(text, encoding="utf-8")
         return path

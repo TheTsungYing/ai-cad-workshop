@@ -6,10 +6,8 @@
     python tools/print_settings.py desk-cable-clip --json
     python tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"
 
-Each key of `print_defaults` is taken from the first layer that gives it a non-null value:
-the model's `print_overrides` > config/workshop.local.json > config/workshop.json.
-A null in a higher layer falls through to the next layer; a key null everywhere is
-"to be confirmed" and its dfm flag is left off. Keys this tool does not know are shown as is.
+Model overrides take precedence over the bound device, its factory specifications and workshop
+defaults. An unbound older model keeps the legacy settings. Unknown values have no dfm flag.
 """
 
 import argparse
@@ -44,63 +42,20 @@ FILAMENT_ALIASES = {
 }
 
 
-class SettingsError(Exception):
-    """A config or model file that cannot be used; the message names the file."""
+if __package__:
+    from . import printers, print_checks
+else:
+    import printers
+    import print_checks
+
+SettingsError = printers.SettingsError
+check_value = printers.check_value
+read_json = printers.read_json
+show_path = printers.show_path
+is_number = printers.is_number
 
 
-def show_path(path, root):
-    path = Path(path)
-    try:
-        return path.resolve().relative_to(Path(root).resolve()).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def read_json(path, root):
-    try:
-        text = Path(path).read_text(encoding="utf-8-sig")
-    except OSError as error:
-        raise SettingsError(f"cannot read {show_path(path, root)}: {error.strerror or error}") from None
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as error:
-        raise SettingsError(f"{show_path(path, root)} is not valid JSON: {error}") from None
-    if not isinstance(data, dict):
-        raise SettingsError(f"{show_path(path, root)} must hold a JSON object")
-    return data
-
-
-def is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def check_value(key, value, where):
-    """Raise SettingsError when a known key holds a value of the wrong shape; null is fine."""
-    if value is None:
-        return
-    if key == "printer" and not (isinstance(value, str) and value.strip()):
-        raise SettingsError(f"{where}: printer must be a non-empty string or null, not {value!r}")
-    if key in ("nozzle_mm", "layer_height_mm") and not (is_number(value) and value > 0):
-        raise SettingsError(f"{where}: {key} must be a positive number in mm or null, not {value!r}")
-    if key == "filament":
-        names = [value] if isinstance(value, str) else value
-        if not (isinstance(names, list) and names and all(isinstance(n, str) and n.strip() for n in names)):
-            raise SettingsError(f"{where}: filament must be a name, a non-empty list of names, "
-                                f"or null, not {value!r}")
-    if key == "build_volume_mm" and not (
-            isinstance(value, list) and len(value) == 3 and all(is_number(v) and v > 0 for v in value)):
-        raise SettingsError(f"{where}: build_volume_mm must be three positive numbers [x, y, z] "
-                            f"in mm or null, not {value!r}")
-
-
-def load_layer(path, root, section, required):
-    """Return the settings object `section` of one file, or None when an optional file is absent."""
-    path = Path(path)
-    if not path.exists():
-        if required:
-            raise SettingsError(f"missing {show_path(path, root)}")
-        return None
-    data = read_json(path, root)
+def settings_layer(data, path, root, section):
     settings = data.get(section, {})
     if settings is None:
         settings = {}
@@ -163,16 +118,67 @@ def printer_projects(model_dir, selected=None):
     return []
 
 
-def resolve(config_dir, model_json=None, root=ROOT, printer=None):
+def device_layers(config_dir, model_json, root, book, device_name, mode):
+    local_path = config_dir / "workshop.local.json"
+    shared_path = config_dir / "workshop.json"
+    local = printers.local_settings(config_dir)
+    if not shared_path.exists():
+        raise SettingsError(f"missing {show_path(shared_path, root)}")
+    shared = settings_layer(read_json(shared_path, root), shared_path, root, "print_defaults")
+    legacy = local.get("print_defaults") or {}
+    model = read_json(model_json, root) if model_json else {}
+    overrides = settings_layer(model, model_json, root, "print_overrides") if model_json else {}
+    name = model.get("printer_profile") if model_json else local.get("default_printer")
+    if device_name and device_name != name:
+        overrides = {k: v for k, v in overrides.items() if k not in ("printer", "nozzle_mm", "build_volume_mm")}
+        name = device_name
+    layers = []
+    warnings = []
+    if model_json:
+        layers.append((show_path(model_json, root), overrides))
+    if name:
+        profile = printers.get_profile(local, name)
+        spec = printers.specifications(book, profile)
+        if overrides.get("printer") and not print_checks.same_machine(book, overrides["printer"], spec["name"]):
+            raise SettingsError("模型指定的機器與 printer_profile 不同，請用 printers.py use 選定實際設備。")
+        device = dict(profile.get("print_defaults", {}))
+        mode = mode or profile.get("mode")
+        volume = profile.get("mode_volumes_mm", {}).get(mode)
+        if volume is not None:
+            check_value("build_volume_mm", volume, name)
+            device["build_volume_mm"] = volume
+        layers.append((f"{show_path(local_path, root)} [{name}]", {**device, "printer": spec["name"]}))
+    else:
+        profile = {}
+        selected = overrides.get("printer") or legacy.get("printer") or shared.get("printer")
+        _, spec = printers.lookup(book, selected) if selected else (None, None)
+        if spec:
+            spec = printers.specifications(book, {"model": selected})
+        if (overrides.get("printer") and legacy.get("printer")
+                and not print_checks.same_machine(book, selected, legacy["printer"])):
+            legacy = {}
+        layers.append((show_path(local_path, root), legacy))
+        if model_json and local.get("default_printer"):
+            warnings.append("此模型尚未綁定具名設備，沿用舊設定。要指定機器可用 printers.py use。")
+    if mode and not spec:
+        raise SettingsError("指定噴嘴模式前需要可辨識的機型。")
+    factory = printers.factory_values(spec, mode) if spec else {}
+    if spec:
+        layers.append((f"原廠預設 [{spec['name']}]", factory))
+        if spec.get("volumes_by_mode_mm") and not mode:
+            warnings.append(f"請依本次噴嘴模式核對成型尺寸（mm）：{spec['volumes_by_mode_mm']}")
+    if name or (shared.get("printer") and not print_checks.same_machine(book, selected, shared["printer"])):
+        shared = {k: v for k, v in shared.items() if k not in KNOWN_KEYS or k == "layer_height_mm"}
+    layers.append((show_path(shared_path, root), shared))
+    return layers, name, profile, spec, factory, mode, warnings
+
+
+def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=None, mode=None, no_project=False):
     """Resolve the settings layers and return the result as one JSON-ready dict."""
     config_dir = Path(config_dir)
-    layers = []
-    if model_json is not None:
-        layers.append((model_json, load_layer(model_json, root, "print_overrides", True)))
-    local = config_dir / "workshop.local.json"
-    layers.append((local, load_layer(local, root, "print_defaults", False)))
-    shared = config_dir / "workshop.json"
-    layers.append((shared, load_layer(shared, root, "print_defaults", True)))
+    book = printers.catalog(config_dir) if (config_dir / "printer-catalog.json").is_file() else {"models": {}}
+    layers, name, profile, spec, factory, mode, warnings = device_layers(
+        config_dir, model_json, root, book, device_name, mode)
 
     keys = list(KNOWN_KEYS)
     for _, settings in reversed(layers):
@@ -185,16 +191,17 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None):
         effective[key], sources[key] = None, None
         for path, settings in layers:
             if settings and settings.get(key) is not None:
-                effective[key], sources[key] = settings[key], show_path(path, root)
+                effective[key], sources[key] = settings[key], path
                 break
     if isinstance(effective["filament"], str):
         effective["filament"] = [effective["filament"]]
-    unresolved = [key for key in keys if effective[key] is None]
+    unresolved = [key for key in keys if effective[key] is None or
+                  (key == "build_volume_mm" and None in effective[key])]
 
     machine, layer = [], []
     if effective["nozzle_mm"] is not None:
         machine += ["--nozzle", format_number(effective["nozzle_mm"])]
-    if effective["build_volume_mm"] is not None:
+    if "build_volume_mm" not in unresolved:
         machine += ["--build-volume", "x".join(format_number(v) for v in effective["build_volume_mm"])]
     if effective["layer_height_mm"] is not None:
         layer = ["--layer-height", format_number(effective["layer_height_mm"])]
@@ -203,23 +210,43 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None):
     # With --printer the 3MF supplies nozzle and build volume; flags given would win over it.
     if printer is not None and model_json is None:
         raise SettingsError("give the model id or folder with --printer")
-    projects = printer_projects(Path(model_json).parent, printer) if model_json is not None else []
+    projects = printer_projects(Path(model_json).parent, printer) if model_json is not None and not no_project else []
     printer_file = projects[0] if len(projects) == 1 else None
     printer_common = layer
 
     dfm_commands, printer_commands, unmapped = [], [], []
-    for name in effective["filament"] or [None]:
-        material = cad_material(name) if name is not None else None
-        if name is not None and material is None:
-            unmapped.append(name)
+    for filament in effective["filament"] or [None]:
+        material = cad_material(filament) if filament is not None else None
+        if filament is not None and material is None:
+            unmapped.append(filament)
         extra = ["--material", material] if material else []
-        dfm_commands.append({"filament": name, "material": material,
+        dfm_commands.append({"filament": filament, "material": material,
                              "argv": DFM_BASE + common + extra})
         if printer_file:
-            printer_commands.append({"filament": name, "material": material,
+            printer_commands.append({"filament": filament, "material": material,
                                      "argv": DFM_BASE + ["--printer", printer_file] + printer_common + extra})
 
-    return {
+    if spec:
+        volume = effective["build_volume_mm"]
+        nominal = factory["build_volume_mm"]
+        conflict = nominal and volume and any(ref is not None and v != ref for v, ref in zip(volume, nominal))
+        confirmed = profile.get("mode_volumes_mm", {}).get(mode) if mode else profile.get("confirmed_volume_mm")
+        if conflict and volume != confirmed:
+            warnings.append(f"設定的成型尺寸 {volume} mm 與原廠 {nominal} mm 不同，請確認實機可用範圍。")
+        recommended = spec.get("materials_not_recommended", [])
+        supported = spec.get("supported_nozzles_mm")
+        if supported and effective["nozzle_mm"] and effective["nozzle_mm"] not in supported:
+            warnings.append(f"噴嘴 {effective['nozzle_mm']} mm 未列於此機型原廠支援口徑 {supported} mm，請核對實裝噴嘴。")
+        for material in effective["filament"] or []:
+            if material.upper() in recommended:
+                warnings.append(f"{spec['name']} 原廠不建議使用 {material}，請核對本次材料與設備。")
+    project = None
+    if printer_file:
+        project = print_checks.inspect_project(Path(model_json).parent / printer_file, book)
+        warnings.extend(print_checks.project_warnings(project, effective, book))
+        if "error" in project:
+            printer_commands = []
+    result = {
         "model": Path(model_json).parent.name if model_json is not None else None,
         "model_json": show_path(model_json, root) if model_json is not None else None,
         "effective": effective,
@@ -232,13 +259,24 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None):
         "printer_projects": projects,
         "printer_dfm_commands": printer_commands,
     }
+    if spec or name:
+        result.update(printer_profile=name, specifications=spec)
+        if conflict and volume != confirmed:
+            result["unconfirmed_factory_limit_mm"] = nominal
+        if mode:
+            result["print_mode"] = mode
+    if project is not None:
+        result["slicer_settings"] = project
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 def show_value(value):
     if value is None:
         return "to be confirmed"
-    if isinstance(value, list) and all(is_number(v) for v in value) and value:
-        return " x ".join(format_number(v) for v in value)
+    if isinstance(value, list) and value and all(is_number(v) or v is None for v in value):
+        return " x ".join("?" if v is None else format_number(v) for v in value)
     if isinstance(value, list):
         return ", ".join(str(v) for v in value)
     if is_number(value):
@@ -270,20 +308,22 @@ def format_text(result):
         source = result["sources"][key]
         line = f"  {key:<{width}}  {text:<{value_width}}" + (f"  [{source}]" if source else "")
         lines.append(line.rstrip())
+    lines.extend("提醒：" + message for message in result.get("warnings", []))
     lines.append("")
     if len(result["printer_projects"]) > 1:
         lines.append("Multiple Bambu Studio projects found. Rerun with --printer and the project for this print:")
         for project in result["printer_projects"]:
             lines.append("  --printer " + shell_argument(project))
     else:
-        if result["printer_file"]:
-            lines.append(f"Using Bambu Studio project {result['printer_file']} for nozzle and build volume.")
+        if result["printer_dfm_commands"]:
+            lines.append(f"Bambu Studio project {result['printer_file']} supplies the nozzle and build volume."
+                         " Resolve any equipment differences above before accepting this check.")
         lines.append(f"dfm check, from the model folder, with {ID_PLACEHOLDER} the id `cad run` printed:")
         for command in result["printer_dfm_commands"] or result["dfm_commands"]:
             lines.append("  " + " ".join(shell_argument(arg) for arg in command["argv"]))
     flags = {"nozzle_mm": "--nozzle", "build_volume_mm": "--build-volume",
              "layer_height_mm": "--layer-height", "filament": "--material"}
-    if result["printer_projects"]:
+    if result["printer_dfm_commands"]:
         del flags["nozzle_mm"], flags["build_volume_mm"]
     missing = [flags[key] for key in result["unresolved"] if key in flags]
     if missing:
@@ -291,6 +331,7 @@ def format_text(result):
     for name in result["unmapped_filaments"]:
         lines.append(f"Filament {name!r} has no matching cad material: its command runs without "
                      f"--material (cad accepts: {', '.join(sorted(CAD_PLASTICS))})")
+    lines.extend(print_checks.describe(result))
     return "\n".join(lines)
 
 
@@ -299,13 +340,25 @@ def main(argv=None, root=ROOT):
     parser.add_argument("model", nargs="?",
                         help="model id (models/, then examples/), model folder, or model.json")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
-    parser.add_argument("--printer", metavar="PROJECT.3mf",
+    project = parser.add_mutually_exclusive_group()
+    project.add_argument("--no-project", action="store_true", help="check geometry without a saved slicer project")
+    project.add_argument("--printer", metavar="PROJECT.3mf",
                         help="use this Bambu Studio project (absolute path or relative to the model folder)")
+    group = parser.add_mutually_exclusive_group()
+    parser.add_argument("--device", help="use a saved machine for this check only")
+    parser.add_argument("--mode", choices=("single", "dual"), help="nozzle mode for this print")
+    group.add_argument("--size", nargs=3, type=float, metavar=("X", "Y", "Z"))
+    group.add_argument("--measurements", type=Path, action="append", help="oriented STEP read-back JSON, repeat per printed part")
+    parser.add_argument("--separate", action="store_true", help="print each measured solid separately")
+    parser.add_argument("--snapshot", type=Path, help="new settings snapshot under this model's work folder")
+    parser.add_argument("--compare", type=Path, help="compare with a release settings snapshot")
     args = parser.parse_args(argv)
     try:
         model_json = find_model(args.model, root) if args.model else None
-        result = resolve(Path(root) / "config", model_json, root, printer=args.printer)
-    except SettingsError as error:
+        result = resolve(Path(root) / "config", model_json, root, printer=args.printer,
+                         device_name=args.device, mode=args.mode, no_project=args.no_project)
+        print_checks.assess(result, args, model_json, root)
+    except (SettingsError, OSError) as error:
         print(f"print_settings: error: {error}", file=sys.stderr)
         return 1
     if hasattr(sys.stdout, "reconfigure"):

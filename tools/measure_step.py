@@ -416,6 +416,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", help="STEP file to read back (.step or .stp)")
     parser.add_argument("--json", action="store_true", help="print one JSON object instead of text")
+    parser.add_argument("--output-json", type=Path, help="save measurements to a new UTF-8 JSON file")
     args = parser.parse_args()
     path = Path(args.step).resolve()
     if not path.is_file():
@@ -425,6 +426,13 @@ def main():
     except Exception as error:  # the STEP reader raises assorted types for unreadable input
         sys.exit(f"measure_step: cannot measure {path}: {error}")
     sys.stdout.reconfigure(encoding="utf-8")
+    if args.output_json:
+        try:
+            with args.output_json.open("x", encoding="utf-8") as output:
+                json.dump(data, output, ensure_ascii=False, indent=2)
+                output.write("\n")
+        except OSError as error:
+            sys.exit(f"measure_step: cannot save measurements: {error}")
     print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else human(data), flush=True)
 
 

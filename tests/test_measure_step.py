@@ -6,6 +6,8 @@ Skips when cad is not on PATH or the cad server is not running. Run from the rep
 With REBUILT_CLIP_STEP set, also check that export and require a working cad server.
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -19,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 from check_setup import server_running
+from tools import print_settings
 
 TOOL = ROOT / "tools" / "measure_step.py"
 EXAMPLE = ROOT / "examples" / "desk-cable-clip" / "releases" / "r001" / "desk-cable-clip_r001.step"
@@ -165,6 +168,24 @@ class MeasureStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("3 x channel ⌀5.400 along Y", result.stdout)
         self.assertIn("3 x 4.000 across X", result.stdout)
+
+    def test_delivery_readback_is_consumed_by_print_settings(self):
+        report = self.folder / "clip-readback.json"
+        result = run_tool(EXAMPLE, "--output-json", str(report))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.folder / "config"
+        config.mkdir()
+        for filename in ("workshop.json", "printer-catalog.json"):
+            shutil.copy(ROOT / "config" / filename, config)
+        (config / "workshop.local.json").write_text(
+            json.dumps({"default_printer": "desk", "printers": {"desk": {"model": "bambu-a1"}}}), encoding="utf-8")
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = print_settings.main(["--measurements", str(report), "--json"], root=self.folder)
+        self.assertEqual(code, 0)
+        check, = json.loads(stream.getvalue())["size_checks"]
+        self.assertEqual(check["size_mm"], [60, 22, 12])
+        self.assertEqual(check["status"], "within")
 
     def test_setup_plate(self):
         data = measure(self.folder / "setup.step")

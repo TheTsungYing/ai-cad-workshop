@@ -1,0 +1,193 @@
+{
+  "models": {
+    "bambu-a1": {
+      "name": "Bambu Lab A1",
+      "aliases": ["A1", "拓竹 A1"],
+      "build_volume_mm": [256, 256, 256],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://cdn1.bambulab.com/documentation/quick-start-a75adcb1d5d5e/Quick%20Start%20Guide%20for%20A1.pdf#page=22"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8],
+      "materials_not_recommended": ["ABS", "ASA", "PC", "PA", "PET"]
+    },
+    "bambu-a1-mini": {
+      "name": "Bambu Lab A1 mini",
+      "aliases": ["A1 mini", "拓竹 A1 mini"],
+      "build_volume_mm": [180, 180, 180],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://cdn1.bambulab.com/documentation/quick-start-f507128172bdf/Quick%20start%20guide%20-%20A1%20mini-EN.pdf#page=14"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8],
+      "materials_not_recommended": ["ABS", "ASA", "PC", "PA", "PET"]
+    },
+    "bambu-p1p": {
+      "name": "Bambu Lab P1P",
+      "aliases": ["P1P", "拓竹 P1P"],
+      "build_volume_mm": [256, 256, 256],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://public-cdn.bambulab.com/store/bambulab-P1P-tech-specs.pdf#page=1"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8]
+    },
+    "bambu-p1s": {
+      "name": "Bambu Lab P1S",
+      "aliases": ["P1S", "拓竹 P1S"],
+      "build_volume_mm": [256, 256, 256],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://cdn1.bambulab.com/documentation/quick-start-59b0cefdc0fc4/P1S/English%20version-Quick%20Start%20Guide%20for%20P1S.pdf#page=13"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8]
+    },
+    "bambu-p2s": {
+      "name": "Bambu Lab P2S",
+      "aliases": ["P2S", "拓竹 P2S"],
+      "build_volume_mm": [256, 256, 256],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://blog.bambulab.com/the-icon-redefined-meet-the-p2s-a-completely-reengineered-version-of-the-ultra-productive-p1-series/"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8]
+    },
+    "bambu-x1-carbon": {
+      "name": "Bambu Lab X1 Carbon",
+      "aliases": ["X1 Carbon", "拓竹 X1 Carbon", "X1C", "Bambu Lab X1C", "拓竹 X1C"],
+      "build_volume_mm": [256, 256, 256],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://public-cdn.bambulab.com/store/X1-Carbon%20tech%20specs.pdf#page=1"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8]
+    },
+    "bambu-h2d": {
+      "name": "Bambu Lab H2D",
+      "aliases": ["H2D", "拓竹 H2D"],
+      "build_volume_mm": null,
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://cdn1.bambulab.com/documentation/h2d/en/H2D_Laser_Full_Combo_20250305.pdf#page=34"],
+      "volumes_by_mode_mm": {"single":[325, 320, 325],"dual":[300, 320, 325]},
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8]
+    },
+    "creality-ender-3-v3-se": {
+      "name": "Creality Ender-3 V3 SE",
+      "aliases": ["Ender-3 V3 SE"],
+      "build_volume_mm": [220, 220, 250],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://cdn.creality.com/ow/official/283c1cdf-77de-4b47-84ec-125f394bf543.pdf#page=24"]
+    },
+    "creality-ender-3-v3-ke": {
+      "name": "Creality Ender-3 V3 KE",
+      "aliases": ["Ender-3 V3 KE"],
+      "build_volume_mm": [220, 220, 240],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://cdn.creality.com/ow/official/8b3ce46c-754d-4a8c-b5c2-8003b9f5e374.pdf#page=24"]
+    },
+    "creality-k1": {
+      "name": "Creality K1",
+      "aliases": ["K1"],
+      "build_volume_mm": [220, 220, 250],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://store.creality.com/blogs/all/creality-k1-vs-k1-max"]
+    },
+    "creality-k1-max": {
+      "name": "Creality K1 Max",
+      "aliases": ["K1 Max"],
+      "build_volume_mm": [300, 300, 300],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://store.creality.com/blogs/all/creality-k1-vs-k1-max"]
+    },
+    "creality-k2-plus": {
+      "name": "Creality K2 Plus",
+      "aliases": ["K2 Plus"],
+      "build_volume_mm": [350, 350, 350],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://www.creality.com/campaigns/k2-series-buying-guide"],
+      "supported_nozzles_mm": [0.2, 0.4, 0.6, 0.8]
+    },
+    "prusa-mk4s": {
+      "name": "Prusa MK4S",
+      "aliases": ["MK4S", "Original Prusa MK4S"],
+      "build_volume_mm": [250, 210, 220],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://www.prusa3d.com/product/original-prusa-mk4s/"]
+    },
+    "prusa-core-one": {
+      "name": "Prusa CORE One",
+      "aliases": ["CORE One"],
+      "build_volume_mm": [250, 220, 270],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://blog.prusa3d.com/introducing-prusa-core-one-fully-enclosed-corexy-3d-printer-with-active-temperature-control_105477/", "https://help.prusa3d.com/wp-content/uploads/generated/printer-maintenance_247_guide_385707_en_2026-05-13.pdf#page=15"]
+    },
+    "prusa-core-one-plus": {
+      "name": "Prusa CORE One+",
+      "aliases": ["CORE One+", "CORE One Plus"],
+      "build_volume_mm": [250, 220, 270],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://blog.prusa3d.com/introducing-prusa-core-one-fully-enclosed-corexy-3d-printer-with-active-temperature-control_105477/", "https://help.prusa3d.com/wp-content/uploads/generated/printer-maintenance_247_guide_385707_en_2026-05-13.pdf#page=15", "https://blog.prusa3d.com/exploring-core-one-new-features-upgrades-indx_128466/"]
+    },
+    "anycubic-kobra-s1": {
+      "name": "Anycubic Kobra S1",
+      "aliases": ["Kobra S1"],
+      "build_volume_mm": [250, 250, 250],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://store.anycubic.com/products/kobra-s1"],
+      "supported_nozzles_mm": [0.25, 0.4, 0.6, 0.8]
+    },
+    "anycubic-kobra-3-v2": {
+      "name": "Anycubic Kobra 3 V2",
+      "aliases": ["Kobra 3 V2"],
+      "build_volume_mm": [255, 255, 260],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://store.anycubic.com/products/kobra-3-v2"],
+      "supported_nozzles_mm": [0.4, 0.6, 0.8]
+    },
+    "elegoo-neptune-4": {
+      "name": "ELEGOO Neptune 4",
+      "aliases": ["Neptune 4"],
+      "build_volume_mm": [225, 225, 265],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://www.elegoo.com/products/elegoo-neptune-4-fdm-3d-printer", "https://elegoo-downloads.oss-us-west-1.aliyuncs.com/download.elegoo.com/06%20FDM%20Printer/02%20ELEGOO%20Neptune%20Series%20Files/Neptune%204/3.%20User%27s%20Guide/1.User%20Manual/NEPTUNE%204%20User%20Manual-English-B-V2.2.pdf#page=6"]
+    },
+    "elegoo-neptune-4-pro": {
+      "name": "ELEGOO Neptune 4 Pro",
+      "aliases": ["Neptune 4 Pro"],
+      "build_volume_mm": [225, 225, 265],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://www.elegoo.com/products/elegoo-neptune-4-pro-fdm-3d-printer", "https://www.elegoo.com.cn/index/down_center/index/cate_one_id/19.html"]
+    },
+    "elegoo-neptune-4-plus": {
+      "name": "ELEGOO Neptune 4 Plus",
+      "aliases": ["Neptune 4 Plus"],
+      "build_volume_mm": [320, 320, 385],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://www.elegoo.com/products/neptune-4-plus-fdm-3d-printer", "https://elegoo-downloads.oss-us-west-1.aliyuncs.com/download.elegoo.com/06%20FDM%20Printer/02%20ELEGOO%20Neptune%20Series%20Files/Neptune%204%20Plus/3.%20User%27s%20Guide/1.User%20Manual/NEPTUNE%204%20PLUS%20User%20Manual-English-B-V2.2.pdf#page=6"]
+    },
+    "elegoo-neptune-4-max": {
+      "name": "ELEGOO Neptune 4 Max",
+      "aliases": ["Neptune 4 Max"],
+      "build_volume_mm": [420, 420, 480],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://wiki.elegoo.com/en/faq/neptune-4-max-faq"]
+    },
+    "elegoo-centauri-carbon": {
+      "name": "ELEGOO Centauri Carbon",
+      "aliases": ["Centauri Carbon"],
+      "build_volume_mm": [256, 256, 256],
+      "factory_nozzle_mm": 0.4,
+      "checked_on": "2026-12-08",
+      "sources": ["https://www.elegoo.com/products/centauri-carbon", "https://elegoo-downloads.oss-us-west-1.aliyuncs.com/tutorials/Centauri%20Carbon/Accompanying/Centauri%20Carbon%20User%20Manual-English-V1.4.pdf#page=15"]
+    }
+  }
+}

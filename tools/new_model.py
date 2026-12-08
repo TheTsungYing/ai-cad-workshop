@@ -7,6 +7,10 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 import time
+if __package__:
+    from . import printers
+else:
+    import printers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +53,17 @@ def main():
         settings = staged / "model.json"
         data = json.loads(settings.read_text(encoding="utf-8"))
         data["name"] = args.name.strip()
+        try:
+            local = printers.local_settings(ROOT / "config")
+            name = local.get("default_printer")
+            if name:
+                printers.get_profile(local, name)
+                data["printer_profile"] = name
+            elif (local.get("print_defaults") or {}).get("printer"):
+                # Preserve the original machine even if the workshop later adopts named devices.
+                data["print_overrides"].update({k: v for k, v in local["print_defaults"].items() if v is not None})
+        except printers.SettingsError as error:
+            parser.error(str(error))
         settings.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for folder in ("references", "src", "work", "releases"):
             (staged / folder).mkdir()

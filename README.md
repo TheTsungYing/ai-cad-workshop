@@ -90,7 +90,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 
 - 檢查電腦上的 Python、建模工具，以及有沒有 Blender 和 Bambu Studio；
 - 列出缺少的項目，**每一項安裝前都先問你**；
-- 問你的印表機、噴嘴、常用材料和成型尺寸，記在這台電腦的設定裡；
+- 首次只要說機型（也可跳過），AI 就能查原廠尺寸與隨機噴嘴，並記住你實際使用的設備。開新設計沿用預設機，舊設計保留原先選的機器。
 - 建一塊 30 × 20 × 4 mm、中間有 6 mm 孔的測試板，匯出後再讀回量測。量得正確就代表初始化完成。
 
 </details>
@@ -126,6 +126,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | --- | --- |
 | AI 工作規則 | `AGENTS.md`，Claude Code 透過 `CLAUDE.md` 引入 |
 | 初始化步驟與建模命令 | `docs/setup.md` |
+| 印表機型號、原廠規格與來源 | `config/printer-catalog.json` |
 | 共用的設備預設 | `config/workshop.json` |
 | 這台電腦的印表機設定 | `config/workshop.local.json`（初始化時建立，不進 Git） |
 | 新模型的初始文件 | `templates/model/` |

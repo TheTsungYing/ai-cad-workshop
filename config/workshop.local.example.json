@@ -1,9 +1,9 @@
 {
-  "print_defaults": {
-    "printer": "Bambu Lab A1",
-    "nozzle_mm": 0.4,
-    "filament": ["PLA", "PETG"],
-    "build_volume_mm": [256, 256, 256],
-    "layer_height_mm": null
+  "default_printer": "家用",
+  "printers": {
+    "家用": {
+      "model": "bambu-a1",
+      "print_defaults": {"filament": ["PLA", "PETG"]}
+    }
   }
 }
