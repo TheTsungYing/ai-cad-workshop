@@ -1,12 +1,16 @@
 # Automated checks for the workshop template.
 #
 # fast: stdlib unit tests (cad-dependent tests skip themselves), byte-compile of
-#       tools/ and JSON validity, on Linux and Windows with Python 3.10 (the
-#       minimum tools/check_setup.py accepts).
+#       tools/ and JSON validity, on Linux, macOS and Windows with Python 3.10
+#       (the minimum tools/check_setup.py accepts).
 # cad:  installs uv and the newest cad from PyPI the way upstream documents a
 #       by-hand install (`uv tool install cad`, docs/install.md in
 #       earthtojake/text-to-cad), then runs the smoke test, the full test suite
-#       with the cad server up, the worked example and its FDM printability check.
+#       with the cad server up, the worked example and its FDM printability check,
+#       on Windows, macOS and Linux. Windows is required. macOS and Linux are
+#       experimental (job-level continue-on-error): a failure there marks the job
+#       but not the run, so the status badge reflects Windows until those entries
+#       have passed and are made required.
 #       The weekly run exists to catch upstream cad releases that break the
 #       template, so cad is never pinned here.
 
@@ -44,13 +48,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v5
 
+      # On Apple silicon (macos-latest) this resolves to 3.10.11, the newest
+      # 3.10 that actions/python-versions builds for arm64 macOS.
       - uses: actions/setup-python@v6
         with:
           python-version: "3.10"
@@ -73,12 +79,25 @@ jobs:
           EOF
 
   cad:
-    name: cad (windows-latest)
-    runs-on: windows-latest
+    name: cad (${{ matrix.os }}${{ matrix.experimental && ', experimental' || '' }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
     # A cold run downloads cad (~130 MB) and its kernel (~620 MB); builds are short.
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            experimental: false
+          - os: macos-latest # Apple silicon
+            experimental: true
+          - os: ubuntu-latest
+            experimental: true
     defaults:
       run:
+        # PowerShell 7 is preinstalled on the GitHub-hosted Windows, macOS and
+        # Ubuntu images, so one script serves all three.
         shell: pwsh
     steps:
       - uses: actions/checkout@v5
@@ -90,6 +109,16 @@ jobs:
           python-version: "3.10"
 
       - uses: astral-sh/setup-uv@v7
+
+      # Upstream's requirements (docs/install.md, "What it needs"): on Linux the
+      # system OpenGL library, libGL.so.1 (the libgl1 package on Debian and
+      # Ubuntu), which the runner image does not list. macOS needs nothing extra.
+      - name: Install libGL (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1
 
       - name: Install cad (upstream by-hand install)
         run: |
@@ -114,10 +143,13 @@ jobs:
           "cache=$cache" >> $env:GITHUB_OUTPUT
           "cad $cad on Python $python; workshop reference $reference; cad cache $cache"
 
-      # cad keeps the kernel environment under its cache folder
-      # (%USERPROFILE%\.cache\cad\base\<hash>, per `cad doctor`), built from the
-      # cad version. Keying on the installed version means a new cad release
-      # always gets its own entry; restore-keys still seed shared downloads.
+      # cad keeps the kernel environment under its cache folder, which
+      # `cad cache dir` prints (%USERPROFILE%\.cache\cad on Windows, ~/.cache/cad
+      # on macOS and Linux; the environment is base/<hash> inside it, per
+      # `cad doctor`), built from the cad version. Keying on the installed
+      # version means a new cad release always gets its own entry; restore-keys
+      # still seed shared downloads. cad does not use a restored environment
+      # whose Python interpreter is missing; it builds a new one instead.
       - name: Cache cad kernel
         uses: actions/cache@v4
         with:
@@ -170,11 +202,17 @@ jobs:
           CAD_VERSION: ${{ steps.version.outputs.cad }}
           REFERENCE: ${{ steps.version.outputs.reference }}
           OUTCOME: ${{ job.status }}
+          RUNNER_LABEL: ${{ matrix.os }}
+          EXPERIMENTAL: ${{ matrix.experimental }}
         run: |
           $same = $env:CAD_VERSION -eq $env:REFERENCE
           $verdict = if ($same) { "same as the reference" } else { "**differs from the reference** - update REFERENCE_CAD in tools/check_setup.py once this passes" }
+          # RUNNER_OS and RUNNER_ARCH are set by GitHub; the matrix runs this job
+          # once per OS, so each summary names its own.
+          $platform = "$env:RUNNER_OS $env:RUNNER_ARCH ($env:RUNNER_LABEL)"
+          if ($env:EXPERIMENTAL -eq 'true') { $platform += ", experimental" }
           @(
-            "## cad version tested",
+            "## cad version tested on $platform",
             "",
             "| | version |",
             "|---|---|",
