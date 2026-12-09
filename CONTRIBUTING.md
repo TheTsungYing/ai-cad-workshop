@@ -30,8 +30,8 @@ python -m unittest discover -s tests -v
 
 [`.github/workflows/check.yml`](.github/workflows/check.yml) 在推送到 `main`、對 `main` 開 pull request、每週一定時與手動觸發時執行兩個工作：
 
-- **fast**（Ubuntu 與 Windows，Python 3.10）：單元測試、以 `py_compile` 檢查 `tools/*.py`、確認 `config/*.json` 與 `templates/model/model.json` 都能解析。
-- **cad**（Windows）：從 PyPI 安裝最新版 cad，執行 `cad doctor` 與測試件驗收（`python tools/check_setup.py --smoke`），重建範例 `examples/desk-cable-clip/` 並匯出 STEP，在 cad 服務執行中跑完整測試，最後做 FDM 可印性檢查（0.4 mm 噴嘴）。每週的定時執行用來及早發現上游 cad 新版造成的相容問題。
+- **fast**（Ubuntu、macOS 與 Windows，Python 3.10）：單元測試、以 `py_compile` 檢查 `tools/*.py`、確認 `config/*.json` 與 `templates/model/model.json` 都能解析。
+- **cad**（Windows、macOS 與 Ubuntu；macOS 為 Apple 晶片）：從 PyPI 安裝最新版 cad，執行 `cad doctor` 與測試件驗收（`python tools/check_setup.py --smoke`），重建範例 `examples/desk-cable-clip/` 並匯出 STEP，在 cad 服務執行中跑完整測試，最後做 FDM 可印性檢查（0.4 mm 噴嘴）。Ubuntu 上先安裝 CAD 核心需要的 `libgl1`。三個系統都要通過。每週的定時執行用來及早發現上游 cad 新版造成的相容問題。
 
 ## 檔案在哪裡
 

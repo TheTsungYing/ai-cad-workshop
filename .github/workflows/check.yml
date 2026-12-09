@@ -7,10 +7,7 @@
 #       by-hand install (`uv tool install cad`, docs/install.md in
 #       earthtojake/text-to-cad), then runs the smoke test, the full test suite
 #       with the cad server up, the worked example and its FDM printability check,
-#       on Windows, macOS and Linux. Windows is required. macOS and Linux are
-#       experimental (job-level continue-on-error): a failure there marks the job
-#       but not the run, so the status badge reflects Windows until those entries
-#       have passed and are made required.
+#       on Windows, macOS (Apple silicon) and Linux. All three are required.
 #       The weekly run exists to catch upstream cad releases that break the
 #       template, so cad is never pinned here.
 
@@ -79,21 +76,14 @@ jobs:
           EOF
 
   cad:
-    name: cad (${{ matrix.os }}${{ matrix.experimental && ', experimental' || '' }})
+    name: cad (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental }}
     # A cold run downloads cad (~130 MB) and its kernel (~620 MB); builds are short.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            experimental: false
-          - os: macos-latest # Apple silicon
-            experimental: true
-          - os: ubuntu-latest
-            experimental: true
+        os: [windows-latest, macos-latest, ubuntu-latest] # macos-latest: Apple silicon
     defaults:
       run:
         # PowerShell 7 is preinstalled on the GitHub-hosted Windows, macOS and
@@ -112,7 +102,8 @@ jobs:
 
       # Upstream's requirements (docs/install.md, "What it needs"): on Linux the
       # system OpenGL library, libGL.so.1 (the libgl1 package on Debian and
-      # Ubuntu), which the runner image does not list. macOS needs nothing extra.
+      # Ubuntu). The Ubuntu image currently ships it without listing it, so this
+      # step keeps the job independent of that. macOS needs nothing extra.
       - name: Install libGL (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -203,14 +194,12 @@ jobs:
           REFERENCE: ${{ steps.version.outputs.reference }}
           OUTCOME: ${{ job.status }}
           RUNNER_LABEL: ${{ matrix.os }}
-          EXPERIMENTAL: ${{ matrix.experimental }}
         run: |
           $same = $env:CAD_VERSION -eq $env:REFERENCE
           $verdict = if ($same) { "same as the reference" } else { "**differs from the reference** - update REFERENCE_CAD in tools/check_setup.py once this passes" }
           # RUNNER_OS and RUNNER_ARCH are set by GitHub; the matrix runs this job
           # once per OS, so each summary names its own.
           $platform = "$env:RUNNER_OS $env:RUNNER_ARCH ($env:RUNNER_LABEL)"
-          if ($env:EXPERIMENTAL -eq 'true') { $platform += ", experimental" }
           @(
             "## cad version tested on $platform",
             "",
