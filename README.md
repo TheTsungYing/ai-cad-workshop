@@ -1,5 +1,7 @@
 <div align="center">
 
+**繁體中文** · [English](README.en.md)
+
 # AI CAD Workshop｜3D 列印工作室
 
 用中文說出想做的零件，拿到量測過的 STEP 檔。
