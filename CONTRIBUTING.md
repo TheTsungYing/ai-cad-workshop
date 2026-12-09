@@ -4,7 +4,7 @@
 
 ## 回報問題
 
-到 [Issues](https://github.com/TheTsungYing/ai-cad-workshop/issues/new/choose) 選「問題回報」，表單會請你提供：
+怎麼使用的疑問、想法討論或作品分享，請到 [Discussions](https://github.com/TheTsungYing/ai-cad-workshop/discussions)。確定是錯誤時，到 [Issues](https://github.com/TheTsungYing/ai-cad-workshop/issues/new/choose) 選「問題回報」，表單會請你提供：
 
 - 作業系統與版本，使用的 AI 工具（Claude Code 或 Codex）與版本
 - 在工作室資料夾執行 `python tools/check_setup.py` 的完整輸出，以及 `cad --version`
