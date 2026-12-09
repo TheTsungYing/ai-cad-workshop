@@ -1,0 +1,48 @@
+name: 功能建議
+description: 提議新的工具、規則、範本或文件改善。
+title: "[建議] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝提議。建模、匯出、預覽器、切片等 text-to-cad 本身的功能，請到 [text-to-cad](https://github.com/earthtojake/text-to-cad/issues) 提出（上游以英文溝通）。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解決的問題或情境
+      description: 你在做什麼的時候遇到不便？目前怎麼處理？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建議的做法
+      description: 希望 AI 或工具怎麼做，怎樣算達成。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及範圍
+      multiple: true
+      options:
+        - AI 工作規則（AGENTS.md）
+        - 工具（tools/）
+        - 範本（templates/）
+        - 範例（examples/）
+        - 設備設定與印表機型號表（config/）
+        - 文件（README、docs/）
+        - 其他
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考慮過的其他做法（選填）
+    validations:
+      required: false

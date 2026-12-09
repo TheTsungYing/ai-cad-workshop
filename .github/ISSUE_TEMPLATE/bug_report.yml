@@ -1,0 +1,113 @@
+name: 問題回報
+description: 工作室的工具、規則、範本或文件出錯，或 AI 依工作室規則操作時結果不如預期。
+title: "[問題] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝回報。請盡量完整填寫，方便重現問題。
+
+        - `cad` 命令、預覽器、外掛程式安裝或上游技能本身的問題，請回報到 [text-to-cad](https://github.com/earthtojake/text-to-cad/issues)（上游以英文溝通）。
+        - 附上的文字、檔案與截圖會公開。請先移除不想公開的設計、路徑或使用者名稱。
+
+  - type: input
+    id: os
+    attributes:
+      label: 作業系統與版本
+      placeholder: 例如 Windows 11 24H2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ai-tool
+    attributes:
+      label: AI 工具
+      options:
+        - Claude Code
+        - Codex
+        - 其他（請在版本欄註明工具名稱）
+    validations:
+      required: true
+
+  - type: input
+    id: ai-tool-version
+    attributes:
+      label: AI 工具版本
+      description: 命令列版本請貼上 `claude --version` 或 `codex --version` 的輸出；桌面版請寫 App 的版本。
+    validations:
+      required: true
+
+  - type: textarea
+    id: check-setup
+    attributes:
+      label: python tools/check_setup.py 的輸出
+      description: 在工作室資料夾執行，貼上完整輸出。
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: cad-version
+    attributes:
+      label: cad --version 的輸出
+      description: 沒有安裝 cad 時請填「未安裝」。
+      placeholder: 例如 cad 0.11.23
+    validations:
+      required: true
+
+  - type: input
+    id: printer
+    attributes:
+      label: 印表機型號、噴嘴與材料
+      description: 問題與列印或可印性檢查有關時填寫。可執行 `python tools/printers.py list` 查看已記住的設備。
+      placeholder: 例如 拓竹 A1、0.4 mm、PLA
+    validations:
+      required: false
+
+  - type: textarea
+    id: request
+    attributes:
+      label: 你對 AI 說了什麼，或執行了什麼命令
+      placeholder: 例如「修改 desk-cable-clip，把線槽加寬 1 mm」
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 實際發生什麼
+      description: 錯誤訊息請完整貼上。
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 預期的結果
+    validations:
+      required: true
+
+  - type: input
+    id: model-id
+    attributes:
+      label: 模型識別碼（選填）
+      placeholder: 例如 desk-cable-clip
+    validations:
+      required: false
+
+  - type: textarea
+    id: files
+    attributes:
+      label: 相關檔案（選填）
+      description: 可拖曳檔案到這裡，或貼上內容，例如 `brief.md`、`model.json`、`src/` 的程式、`release.md` 或量測輸出。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 確認
+      options:
+        - label: 這裡附上的文字、檔案與截圖都可以公開。
+          required: true

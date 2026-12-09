@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: text-to-cad 本身的問題
+    url: https://github.com/earthtojake/text-to-cad/issues
+    about: cad 命令、預覽器、外掛程式安裝或上游技能的問題，請回報到 text-to-cad（上游以英文溝通）。

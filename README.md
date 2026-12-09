@@ -1,6 +1,6 @@
 <div align="center">
 
-# 3D 列印工作室
+# AI CAD Workshop｜3D 列印工作室
 
 用中文說出想做的零件，拿到量測過的 STEP 檔。
 
@@ -59,20 +59,36 @@
 
 也可以這樣開頭：「我要做放遙控器的收納盒」、「修改 desk-cable-clip，把線槽加寬 1 mm」。
 
+## 和只用 text-to-cad 有什麼不同
+
+[text-to-cad](https://github.com/earthtojake/text-to-cad) 負責建模本身，本工作室是架在它上面的繁體中文工作流程，兩者一起使用。加上本工作室後，text-to-cad 的功能照常可用，右欄是多出來的部分。
+
+| | 只用 text-to-cad | 加上本工作室 |
+| --- | --- | --- |
+| 需求 | 向 AI 描述零件，它寫成 build123d 腳本並建模 | 繁體中文規則；功能件先以需求訪談（`skills/grilling/`）問清用途與限制，整理成含驗收條件的 `brief.md` 讓你確認 |
+| 建模與預覽 | 零件與組裝件，在即時預覽器旋轉檢視 | 每個設計一個資料夾 `models/<id>/`，設計尺寸集中在 `model.json` |
+| 匯出與交付 | 匯出 STEP、STL、3MF、GLB | 正式交付放進 `releases/rNNN/`，附重建用的 `source/` 快照，舊版保留；從交付的 STEP 讀回量測（`tools/measure_step.py`） |
+| 可印性 | 可製造性檢查，涵蓋 3D 列印 | 記住你的印表機、噴嘴與材料（`tools/printers.py`），檢查時帶入這些設定，並核對成型尺寸（`tools/print_settings.py`） |
+| 列印 | `print3d` 技能以 OrcaSlicer 切片，交給 Bambu Connect 或 Bambu Studio | 試印結果記在 `print-log.md`，作為下一版的修改依據 |
+
+text-to-cad 另有 Blender 擬真算圖、工程圖、應力檢查、電路板等功能，詳見它的[專案頁面](https://github.com/earthtojake/text-to-cad)。
+
 ## 開始使用
 
-1. **取得這個資料夾**：在 GitHub 頁面按 **Code › Download ZIP** 解壓縮，或用 Git 下載：
+1. **取得這個資料夾**，兩種方式擇一（之後怎麼更新見[更新工作室](#更新工作室)）：
+   - **沒用過 Git（建議）**：在 GitHub 頁面按 **Code › Download ZIP**，解壓縮到想放的位置。解壓縮出的資料夾叫 `ai-cad-workshop-main`，可以改名為 `ai-cad-workshop`。打開後應直接看到 `AGENTS.md`；若裡面還有一層同名資料夾，使用內層那個。
+   - **已安裝 Git**：用下面的命令下載，之後執行 `git pull` 就能更新。
 
-   ```powershell
-   git clone https://github.com/TheTsungYing/ai-cad-workshop.git
-   ```
+     ```powershell
+     git clone https://github.com/TheTsungYing/ai-cad-workshop.git
+     ```
 
 2. **在 Claude Code 或 Codex 開啟** `ai-cad-workshop` 資料夾。
 3. **說「幫我初始化建模工作室」**。AI 會檢查電腦、列出缺少的工具（每一項安裝前都先問你）、記下你的印表機，最後建一塊測試板量測驗收。
 
 需要準備：
 
-- **Claude Code 或 Codex**，已可以正常使用
+- **Claude Code 或 Codex**，已安裝並登入。兩者都要有包含該工具的帳號方案；哪些方案包含、用量上限多少，以官方說明為準：[Claude 方案](https://claude.com/pricing)、[在 ChatGPT 方案中使用 Codex](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
 - **Windows 電腦**：目前只在 Windows 11 上驗證過，macOS 和 Linux 尚未測試
 - **約 750 MB 下載量**：初始化時安裝建模工具 text-to-cad，第一次建模時再下載 CAD 核心
 - 選用：[Blender](https://www.blender.org/download/)（製作有機外形時使用）、[Bambu Studio](https://bambulab.com/en/download/studio)（切片時使用）
@@ -147,6 +163,23 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 建議把 `models/` 做成你自己的私人 Git 儲存庫：可以跟 AI 說「把 models 資料夾設成我自己的 Git 儲存庫，每次交付新版本時提交」，需要時再推送到你在 GitHub 等處建立的私人儲存庫。另外也定期把整個 `models/` 複製到雲端硬碟或外接硬碟。
 
 </details>
+
+## 更新工作室
+
+更新只會換掉工作室本身的檔案：規則、工具、設定預設、範本、範例和文件。你的設計（`models/`）和印表機設定（`config/workshop.local.json`）都不在本專案的 Git 裡，依取得方式照下列步驟保留：
+
+- **用 `git clone` 取得的**：在工作室資料夾執行下面的命令，`models/` 和 `config/workshop.local.json` 不受影響。若你改過工作室本身的檔案（例如 `AGENTS.md`），Git 可能要求先處理衝突，可以請 AI 協助。
+
+  ```powershell
+  git pull
+  ```
+
+- **用 ZIP 取得的**：
+  1. 下載新的 ZIP，解壓縮成另一個資料夾，舊資料夾先保留。
+  2. 把舊資料夾裡整個 `models/` 和 `config/workshop.local.json`（記過印表機才有）複製到新資料夾的相同位置。若你改過工作室本身的檔案（例如 `AGENTS.md`），也要自己把修改搬過去。
+  3. 在新資料夾開啟 AI 工具，確認作品和印表機都在（例如請 AI 執行 `python tools/printers.py list`）之後，再處理舊資料夾。
+
+更新後可以執行 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。更新工作室不會更新 text-to-cad；它的版本檢查見[初始化說明](docs/setup.md#2-檢查工具)。
 
 ## 來源與授權
 
