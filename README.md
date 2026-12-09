@@ -8,7 +8,8 @@
 
 [![check](https://github.com/TheTsungYing/ai-cad-workshop/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/TheTsungYing/ai-cad-workshop/actions/workflows/check.yml)
 [![授權 MIT](https://img.shields.io/badge/授權-MIT-blue)](LICENSE)
-[![Windows 11 已驗證](https://img.shields.io/badge/Windows_11-已驗證-0078D4)](docs/setup.md#參考版本)
+[![Windows 11 實機驗證](https://img.shields.io/badge/Windows_11-實機驗證-0078D4)](docs/setup.md#參考版本)
+[![自動化測試：Windows、macOS、Linux](https://img.shields.io/badge/自動化測試-Windows_%7C_macOS_%7C_Linux-2088FF)](docs/setup.md#參考版本)
 [![built on text-to-cad](https://img.shields.io/badge/built_on-text--to--cad-555)](https://github.com/earthtojake/text-to-cad)
 
 <img src="docs/images/hero-desk-cable-clip.jpg" width="800" alt="藍色的桌邊集線座放在淺灰桌面上，白、深灰、淺棕三條線分別壓進它的三個線座">
@@ -89,12 +90,12 @@ text-to-cad 另有 Blender 擬真算圖、工程圖、應力檢查、電路板�
 需要準備：
 
 - **Claude Code 或 Codex**，已安裝並登入。兩者都要有包含該工具的帳號方案；哪些方案包含、用量上限多少，以官方說明為準：[Claude 方案](https://claude.com/pricing)、[在 ChatGPT 方案中使用 Codex](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
-- **Windows 電腦**：目前只在 Windows 11 上驗證過，macOS 和 Linux 尚未測試
+- **Windows、macOS 或 Linux 電腦**：Windows 11 已實際使用；macOS（Apple 晶片）與 Linux（Ubuntu）通過自動化測試（建模、STEP 回讀、可印性檢查），但還沒有實際操作過，詳見[參考版本](docs/setup.md#參考版本)
 - **約 750 MB 下載量**：初始化時安裝建模工具 text-to-cad，第一次建模時再下載 CAD 核心
 - 選用：[Blender](https://www.blender.org/download/)（製作有機外形時使用）、[Bambu Studio](https://bambulab.com/en/download/studio)（切片時使用）
 
 > [!NOTE]
-> text-to-cad 的安裝命令要在**一般的 PowerShell 視窗**執行，不要在 Claude 桌面版裡的終端執行，否則安裝的檔案可能留在 App 自己的資料夾，其他程式找不到。AI 遇到這種情況會把命令給你貼上。
+> **Windows：**text-to-cad 的安裝命令要在**一般的 PowerShell 視窗**執行，不要在 Claude 桌面版裡的終端執行，否則安裝的檔案可能留在 App 自己的資料夾，其他程式找不到。AI 遇到這種情況會把命令給你貼上。macOS 與 Linux 沒有這個限制，在終端機執行即可；各系統的命令見[初始化說明](docs/setup.md#3-安裝-text-to-cad缺少時)。
 
 > [!WARNING]
 > 若 Windows 11 回報 CAD 核心的 DLL 遭封鎖，先依[初始化說明](docs/setup.md#3-安裝-text-to-cad缺少時)確認原因。智慧型應用程式控制的可用選項取決於裝置與 Windows 更新狀態。[Microsoft 常見問題](https://support.microsoft.com/zh-tw/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)

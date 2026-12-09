@@ -1,6 +1,6 @@
 # 首次初始化與 CAD 命令
 
-使用者說「幫我初始化建模工作室」時，AI 依本頁的步驟執行；也可以自己照著做。命令以 Windows PowerShell 為例，從工作室根目錄（`ai-cad-workshop`）執行。
+使用者說「幫我初始化建模工作室」時，AI 依本頁的步驟執行；也可以自己照著做。命令以 Windows PowerShell 為例，從工作室根目錄（`ai-cad-workshop`）執行。macOS 與 Linux 在終端機（Terminal）執行相同的命令，把 `python` 換成 `python3`；寫法不同的地方另外註明。
 
 原則：
 
@@ -18,6 +18,8 @@ python --version
 成功：顯示 `Python 3.10` 或更新版本。
 
 Windows 若 `python` 找不到或版本太舊，試 `py -3 --version`；可用時，本頁所有 `python` 都換成 `py -3`。兩者都沒有時，向使用者說明需要安裝 Python 3.10 以上，取得同意後依 [Python 官方下載頁](https://www.python.org/downloads/) 安裝，安裝後重開終端。
+
+macOS 與 Linux 用 `python3 --version`，本頁所有 `python` 都換成 `python3`。找不到或版本太舊時，一樣先說明並取得同意再安裝：macOS 依 [Python 官方下載頁](https://www.python.org/downloads/)，Linux 用發行版的套件管理員（Ubuntu 為 `sudo apt install python3`）。
 
 工作室的設備工具使用 Python 標準函式庫。建模時 `cad run` 使用 text-to-cad 自己管理的 Python。
 
@@ -56,10 +58,17 @@ text-to-cad 有兩個部分，要分別確認：
   irm https://www.texttocad.dev/install.ps1 | iex
   ```
 
-- 不要在 Windows 市集安裝的 App 裡的終端執行，例如 Claude 桌面版內的終端。Windows 可能把這類 App 中命令寫出的檔案留在 App 自己的資料夾，其他終端和程式找不到。AI 若在這類環境中執行，請使用者自己開一個 PowerShell 視窗貼上命令。
+- macOS 與 Linux 的一鍵安裝命令，在終端機執行：
+
+  ```bash
+  curl -fsSL https://texttocad.dev/install.sh | sh
+  ```
+
+- 僅 Windows：不要在 Windows 市集安裝的 App 裡的終端執行，例如 Claude 桌面版內的終端。Windows 可能把這類 App 中命令寫出的檔案留在 App 自己的資料夾，其他終端和程式找不到。AI 若在這類環境中執行，請使用者自己開一個 PowerShell 視窗貼上命令。
 - 它會安裝或更新 uv，以 `uv tool install` 安裝 cad 並加入使用者 PATH；已有 cad 時會更新到最新版。
 - 它會在電腦上找到的**每個** AI 工具（Claude Code、Codex、Cursor、Gemini CLI 等）安裝或更新插件，並開啟插件自動更新。
 - 下載量：cad 約 130 MB；第一次建模時再下載 CAD 核心約 620 MB，合計約 750 MB。
+- 僅 Linux：CAD 核心需要系統的 OpenGL 程式庫 `libGL.so.1`，Debian 與 Ubuntu 的套件名稱是 `libgl1`。一般桌面版通常已內建；缺少時先說明並取得同意，再執行 `sudo apt install libgl1`。
 - Windows 11 若出現 `ImportError: DLL load failed while importing OCP`，先核對 Windows 是否同時回報「智慧型應用程式控制」封鎖該 DLL。若已確認封鎖，可選擇在 WSL 執行 CAD。若考慮調整系統保護，先在「Windows 安全性 › 應用程式與瀏覽器控制」查看本機可用選項，再由使用者決定。部分已更新裝置可直接重新啟用這項保護，其他裝置可能需要重設。[text-to-cad 安裝說明](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#what-it-needs) · [Microsoft 常見問題](https://support.microsoft.com/zh-tw/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 
 只想裝某一個 AI 工具的插件、或一鍵安裝失敗時，依上游 [Install by hand](https://github.com/earthtojake/text-to-cad/blob/main/docs/install.md#install-by-hand) 的對應段落手動安裝。
@@ -70,7 +79,7 @@ text-to-cad 有兩個部分，要分別確認：
 2. 重跑 `python tools/check_setup.py`，確認顯示 cad 版本。
 3. 執行 `cad doctor`，依最後一行的提示處理。
 
-若 cad 回報 `uv left files in an app's private folder: ...`，表示之前曾在市集 App 的終端裡執行過 uv。照訊息在檔案總管刪除該資料夾（在該 App 裡刪除無效），再從一般 PowerShell 重新安裝。
+僅 Windows：若 cad 回報 `uv left files in an app's private folder: ...`，表示之前曾在市集 App 的終端裡執行過 uv。照訊息在檔案總管刪除該資料夾（在該 App 裡刪除無效），再從一般 PowerShell 重新安裝。
 
 ## 4. 測試件驗收
 
@@ -93,7 +102,8 @@ STEP OK: 30.000 x 20.000 x 4.000 mm, through bore 6.000 mm, 1 solid
 
 這一行就是初始化的驗收：尺寸、孔徑與實體數量都是從匯出的 STEP 量得的。沒有這一行、或程式以 `Setup check failed:` 結束時，把完整輸出回報給使用者。常見原因：
 
-- `DLL load failed while importing OCP`：依第 3 步核對是否有 Windows 封鎖訊息。
+- `DLL load failed while importing OCP`（Windows）：依第 3 步核對是否有 Windows 封鎖訊息。
+- `libGL.so.1: cannot open shared object file`（Linux）：依第 3 步安裝 `libgl1`。
 - 下載核心失敗：檢查網路後重跑。
 - 其他錯誤：執行 `cad doctor`，依它最後一行的建議處理後重跑。
 
@@ -120,7 +130,9 @@ python tools/printers.py use desk-cable-clip 小台
 
 ## 參考版本
 
-本工作室在 Windows 11、cad 0.11.23 上驗證。text-to-cad 約每兩三天發布一個修正版，插件也會自動更新，所以本機版本常會和參考版本不同；第 2 步只會顯示提示，是否可用以第 4 步的 STEP 回讀結果為準。macOS 與 Linux 尚未測試。
+本工作室在 Windows 11、cad 0.11.23 上實際使用與驗證。text-to-cad 約每兩三天發布一個修正版，插件也會自動更新，所以本機版本常會和參考版本不同；第 2 步只會顯示提示，是否可用以第 4 步的 STEP 回讀結果為準。
+
+macOS（Apple 晶片）與 Linux（Ubuntu）由 GitHub Actions 自動化測試，和 Windows 一起在每次推送到 `main` 時及每週一次執行：以當時最新版 cad 完成第 4 步的測試件驗收，重建範例 `examples/desk-cable-clip/`、讀回匯出的 STEP，並做 FDM 可印性檢查（內容見 [CONTRIBUTING](../CONTRIBUTING.md#ci-檢查什麼)）。這兩個平台還沒有人實際操作過；Intel Mac 與其他 Linux 發行版不在測試範圍內。
 
 ## 建模與匯出
 
@@ -175,7 +187,7 @@ if __name__ == "__main__":
 ### 建模
 
 ```powershell
-Set-Location models/desk-cable-clip
+cd models/desk-cable-clip
 cad server start
 cad run src/clip.py
 ```
@@ -205,6 +217,8 @@ cad model export $id work/r001/desk-cable-clip_r001.step work/r001/desk-cable-cl
 cad model snapshot $id work/r001/desk-cable-clip_r001.png
 cad model dfm $id --process printing --technology fdm
 ```
+
+macOS 與 Linux 的終端機（zsh、bash）把第一行寫成 `id="71997b58-e5da-5e00-a8c7-b48a17a8b6d0"`，等號兩邊不留空格；其餘各行不變。
 
 | 命令 | 用途 |
 | --- | --- |
