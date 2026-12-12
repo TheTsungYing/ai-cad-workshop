@@ -1,0 +1,710 @@
+"""Tests for tools/slice_report.py.
+
+The unit tests need no Bambu Studio: a fake slicer script reads the argv it is given and writes canned
+result.json, plate_1.gcode and a sliced 3MF. Its behaviour is chosen by the input mesh's name prefix
+(ok_, support_, error_, wrong_, hang_, abs_, tilt_). The integration class runs only when a real Bambu
+Studio with the `Bambu Lab A1 0.4 nozzle` preset is installed.
+"""
+
+import contextlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from zipfile import ZipFile
+
+from tools import slice_report as sr
+from tools import slicer_presets as sp
+
+ROOT = Path(__file__).resolve().parents[1]
+A1 = "Bambu Lab A1 0.4 nozzle"
+A1_PROCESS = "0.20mm Standard @BBL A1"
+AREA = ["0x0", "256x0", "256x256", "0x256"]
+NULLS = dict.fromkeys(("printer", "nozzle_mm", "filament", "build_volume_mm", "layer_height_mm"))
+
+FAKE_SLICER = r'''
+import json, math, os, sys, time, zipfile
+from pathlib import Path
+
+args = sys.argv[1:]
+opts, files, overrides = {}, [], {}
+i = 0
+while i < len(args):
+    a = args[i]
+    if a.startswith("--") and "=" in a:
+        key, value = a[2:].split("=", 1)
+        overrides[key.replace("-", "_")] = value
+    elif a.startswith("--"):
+        opts[a[2:]] = args[i + 1]
+        i += 1
+    else:
+        files.append(a)
+    i += 1
+
+def flat(key, value):
+    if isinstance(value, list):
+        return ",".join(value) if key == "printable_area" else (value[0] if value else "")
+    return str(value)
+
+cfg = {"printer_model": "", "nozzle_diameter": "0.4", "printable_area": "0x0,200x0,200x200,0x200",
+       "filament_type": "PLA", "filament_density": "0", "filament_diameter": "1.75",
+       "layer_height": "0.2", "enable_support": "0", "support_type": "normal(auto)"}
+def load(data):
+    for key, value in data.items():
+        if isinstance(value, (str, list)):
+            cfg[key] = flat(key, value)
+for path in opts.get("load-settings", "").split(";") + opts.get("load-filaments", "").split(";"):
+    if path:
+        load(json.loads(Path(path).read_text(encoding="utf-8")))
+project_ids = []
+if len(files) > 1 and files[0].lower().endswith(".3mf"):
+    with zipfile.ZipFile(files[0]) as project:
+        load(json.loads(project.read("Metadata/project_settings.config")))
+    project_ids = [x for x in opts.get("skip-objects", "").split(",") if x]
+cfg.update(overrides)
+
+mesh = Path(files[-1])
+mode = mesh.stem.split("_")[0]
+out = Path(opts["outputdir"])
+if mode == "hang":
+    time.sleep(60)
+if mode == "error":
+    Path("result.json").write_text(json.dumps({"return_code": -6, "error_string": "Failed loading the input model file."}))
+    sys.exit(-6)
+if mode == "wrong":
+    cfg["printer_model"] = "Bambu Lab P1S"
+    cfg["filament_density"] = "0"
+
+support = cfg["enable_support"] == "1" and mode in ("support", "abs")
+heights = [float(line.split()[3]) for line in mesh.read_text().splitlines() if line.strip().startswith("vertex")]
+height = (max(heights) - min(heights)) if heights else 10.0
+if mode == "tilt":
+    height += 5
+
+lines = ["; HEADER_BLOCK_START", "; BambuStudio 02.09.01.70",
+         "; model printing time: 10m 0s; total estimated time: 15m 0s", "; HEADER_BLOCK_END", "",
+         "; CONFIG_BLOCK_START"]
+lines += ["; %s = %s" % (k, v) for k, v in sorted(cfg.items())]
+lines += ["; CONFIG_BLOCK_END", ""]
+if mode == "abs":
+    lines += ["M82", "; FEATURE: Outer wall", "G1 X1 Y1 E100", "G1 E99.2", "G1 E100"]
+    if support:
+        lines += ["; FEATURE: Support", "G1 X2 E150", "G1 E149.2", "G1 X3 E150"]
+else:
+    lines += ["M83", "; FEATURE: Custom", "G1 E2", "; FEATURE: Outer wall", "G1 X1 Y1 E100", "G1 E-.8",
+              "G1 E.8 ; unretract"]
+    if support:
+        lines += ["; FEATURE: Support", "G1 X2 E40", "G1 E-0.8", "; FEATURE: Support interface",
+                  "G1 X3 E10.8"]
+gcode = "\n".join(lines) + "\n"
+density = float(cfg["filament_density"] or 0)
+area = math.pi * (float(cfg["filament_diameter"]) / 2) ** 2
+length = 102.0 + (50.0 if support else 0.0)
+grams = round(length * area * density / 1000, 2)
+times = {"Outer wall": 60.0, "Custom": 5.0}
+if support:
+    times.update({"Support": 30.0, "Support interface": 3.0})
+warning = "It seems object %s has floating cantilever." % mesh.name if mode == "support" and not support else ""
+objects = [{"name": mesh.name, "bbox": {"height": height, "width": 10, "depth": 10}, "id": 5}]
+Path("result.json").write_text(json.dumps({"return_code": 0, "error_string": "Success.", "sliced_plates": [{
+    "feature_type_times": times, "objects": objects, "warning_message": warning,
+    "main_predication": 600.0, "total_predication": 900.0 + (120 if support else 0),
+    "filaments": [{"id": 1, "total_used_g": grams}]}]}))
+skipped = "".join('<object identify_id="%s" name="old.stl" skipped="true" />' % x for x in project_ids)
+info = ('<?xml version="1.0" encoding="UTF-8"?><config><header>'
+        '<header_item key="X-BBL-Client-Version" value="02.09.01.70"/></header><plate>'
+        '<metadata key="prediction" value="%d"/><metadata key="weight" value="%.2f"/>'
+        '<metadata key="support_used" value="%s"/>'
+        '<object identify_id="99" name="%s" skipped="false" />%s'
+        '<filament id="1" type="%s" used_m="%.2f" used_g="%.2f"/>'
+        '<warning msg="not_support_traditional_timelapse" level="2" error_code ="10018003"  />'
+        '</plate></config>') % (900 + (120 if support else 0), grams, "true" if support else "false",
+                                mesh.name, skipped, cfg["filament_type"], length / 1000, grams)
+(out / "plate_1.gcode").write_text(gcode)
+with zipfile.ZipFile(out / opts["export-3mf"], "w") as sliced:
+    sliced.writestr("Metadata/slice_info.config", info)
+    sliced.writestr("Metadata/plate_1.gcode", gcode)
+'''
+
+
+def box_stl(path, size=(10, 10, 10)):
+    """An ASCII STL box; the fake slicer reads only its Z extent."""
+    x, y, z = size
+    corners = [(a, b, c) for a in (0, x) for b in (0, y) for c in (0, z)]
+    faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+             (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+    return write_stl(path, [[corners[i] for i in face] for face in faces])
+
+
+def write_stl(path, triangles):
+    lines = ["solid part"]
+    for triangle in triangles:
+        lines += ["facet normal 0 0 0", "outer loop"]
+        lines += ["vertex %g %g %g" % point for point in triangle]
+        lines += ["endloop", "endfacet"]
+    lines.append("endsolid part")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="ascii")
+    return path
+
+
+def extrusion_stl(path, profile, caps, depth):
+    """Extrude a counter-clockwise (x, z) profile along Y; `caps` triangulates the profile."""
+    front = [(x, 0.0, z) for x, z in profile]
+    back = [(x, depth, z) for x, z in profile]
+    triangles = [[front[a], front[b], front[c]] for a, b, c in caps]
+    triangles += [[back[a], back[c], back[b]] for a, b, c in caps]
+    for i in range(len(profile)):
+        j = (i + 1) % len(profile)
+        triangles += [[front[i], back[j], front[j]], [front[i], back[i], back[j]]]
+    return write_stl(path, triangles)
+
+
+class Workshop(unittest.TestCase):
+    """A temporary repo with a fake Bambu Studio preset tree and a fake slicer."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / "repo"
+        self.config = self.root / "config"
+        self.config.mkdir(parents=True)
+        self.write(self.config / "workshop.json", {"units": "mm", "print_defaults": dict(NULLS)})
+        shutil.copy(ROOT / "config" / "printer-catalog.json", self.config)
+        self.install = self.base / "install"
+        self.dirs = {"config": None, "install": self.install, "executable": None}
+        self.factory_tree()
+        self.legacy()
+        self.model_dir = self.root / "models" / "part"
+        self.model()
+        self.out = self.base / "out"
+        self.fake = self.base / "fake_slicer.py"
+        self.fake.write_text(FAKE_SLICER, encoding="utf-8")
+        self.command = [sys.executable, str(self.fake)]
+        self.parts = self.base / "parts"
+
+    def write(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data if isinstance(data, str) else json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def preset(self, kind, name, **data):
+        return self.write(self.install / "resources" / "profiles" / "BBL" / kind / f"{name}.json",
+                          {"name": name, **data})
+
+    def factory_tree(self):
+        self.preset("machine", "fdm_machine_common", printable_area=["0x0", "200x0", "200x200", "0x200"],
+                    nozzle_diameter=["0.4"], printable_height="250", instantiation="false")
+        self.preset("machine", A1, inherits="fdm_machine_common", printer_model="Bambu Lab A1",
+                    printable_area=AREA, default_print_profile=A1_PROCESS,
+                    default_filament_profile=["Bambu PLA Basic @BBL A1"])
+        self.preset("machine", "Bambu Lab A1", type="machine_model", default_bed_type="Textured PEI Plate")
+        self.preset("process", A1_PROCESS, layer_height="0.2", enable_support="0", sparse_infill_density="15%")
+        self.preset("filament", "Bambu PLA Basic @BBL A1", filament_type=["PLA"], filament_density=["1.24"],
+                    filament_diameter=["1.75"], compatible_printers=[A1])
+        self.preset("filament", "Generic PETG @BBL A1", filament_type=["PETG"], filament_density=["1.27"],
+                    filament_diameter=["1.75"], compatible_printers=[A1])
+
+    def legacy(self, **values):
+        self.write(self.config / "workshop.local.json",
+                   {"print_defaults": {"printer": "Bambu Lab A1", "nozzle_mm": 0.4, **values}})
+
+    def model(self, **extra):
+        return self.write(self.root / "models" / "part" / "model.json",
+                          {"name": "part", "parameters_mm": {}, "print_overrides": {}, **extra})
+
+    def project(self, name="A1.3mf", release="r001", ids=("15", "22"), **settings):
+        path = self.model_dir / "releases" / release / "bambu" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"printer_model": "Bambu Lab A1", "printer_settings_id": A1, "nozzle_diameter": ["0.4"],
+                "printable_area": AREA, "printable_height": "256", "filament_type": ["PLA"],
+                "filament_density": ["1.24"], "filament_diameter": ["1.75"], "layer_height": "0.2",
+                "enable_support": "0", **settings}
+        instances = "".join(f'<model_instance><metadata key="object_id" value="{n}"/>'
+                            f'<metadata key="identify_id" value="{i}"/></model_instance>'
+                            for n, i in enumerate(ids, 2))
+        objects = "".join(f'<object id="{n}"><metadata key="name" value="old.stl"/></object>'
+                          for n, _ in enumerate(ids, 2))
+        with ZipFile(path, "w") as project:
+            project.writestr("Metadata/project_settings.config", json.dumps(data))
+            project.writestr("Metadata/model_settings.config",
+                             f'<?xml version="1.0"?><config>{objects}<plate>{instances}</plate></config>')
+        return path
+
+    def stl(self, name, size=(10, 10, 10)):
+        return box_stl(self.parts / name, size)
+
+    def report(self, *files, **kwargs):
+        kwargs.setdefault("dirs", self.dirs)
+        kwargs.setdefault("command", self.command)
+        kwargs.setdefault("root", self.root)
+        kwargs.setdefault("cwd", self.base)
+        return sr.report("part", [str(f) for f in files], str(self.out), **kwargs)
+
+    def cli(self, *argv, **kwargs):
+        kwargs.setdefault("dirs", self.dirs)
+        kwargs.setdefault("command", self.command)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sr.main([str(a) for a in argv], root=self.root, **kwargs)
+        return code, out.getvalue(), err.getvalue()
+
+
+class ParseTest(unittest.TestCase):
+    def test_gcode_signed_relative_sum_and_settings(self):
+        text = "\n".join([
+            "; HEADER_BLOCK_START", "; BambuStudio 02.09.01.70",
+            "; model printing time: 19m 42s; total estimated time: 1h 5m 57s", "; HEADER_BLOCK_END",
+            "; CONFIG_BLOCK_START", "; enable_support = 1", "; filament_settings_id = \"Bambu PLA Basic @BBL A1\"",
+            "; printable_area = 0x0,256x0,256x256,0x256", "; bed_custom_model = ", "; CONFIG_BLOCK_END",
+            "M83", "G1 E5", "; FEATURE: Support", "G1 X1 E10", "G1 E-.8", "G1 X2 Y2", "G1 E.8 ; back",
+            "G2 X3 I1 J1 E1.5", "; FEATURE: Outer wall", "G1 X4 E20", "G92 E0"])
+        gcode = sr.parse_gcode(text)
+        self.assertFalse(gcode["absolute_e"])
+        self.assertAlmostEqual(gcode["extrusion_mm"]["Support"], 11.5)
+        self.assertAlmostEqual(gcode["extrusion_mm"]["Outer wall"], 20)
+        self.assertAlmostEqual(gcode["extrusion_mm"][sr.UNTAGGED], 5)
+        self.assertEqual(gcode["settings"]["enable_support"], "1")
+        self.assertEqual(gcode["settings"]["bed_custom_model"], "")
+        self.assertEqual(sr.first(gcode["settings"]["filament_settings_id"]), "Bambu PLA Basic @BBL A1")
+        self.assertEqual(sr.area_points(gcode["settings"]["printable_area"]), sr.area_points(AREA))
+        self.assertEqual(gcode["header"]["model_time_s"], 19 * 60 + 42)
+        self.assertEqual(gcode["header"]["total_time_s"], 3600 + 5 * 60 + 57)
+        self.assertAlmostEqual(sr.grams_of(1000, 1.75, 1.24), 2.98, places=2)
+
+    def test_gcode_absolute_e_is_not_computed(self):
+        gcode = sr.parse_gcode("; CONFIG_BLOCK_START\n; a = 1\n; CONFIG_BLOCK_END\nM82\n; FEATURE: Support\nG1 E5\n")
+        self.assertTrue(gcode["absolute_e"])
+        self.assertIsNone(gcode["extrusion_mm"])
+
+    def test_trailer_without_markers(self):
+        gcode = sr.parse_gcode("M83\nG1 E1\n; printer_model = Bambu Lab A1\n; nozzle_diameter = 0.4,0.4\n")
+        self.assertEqual(gcode["settings"]["printer_model"], "Bambu Lab A1")
+        self.assertEqual(sr.first(gcode["settings"]["nozzle_diameter"]), "0.4")
+
+    def test_slice_info_and_result_json(self):
+        info = sr.parse_slice_info(b"""<?xml version="1.0" encoding="UTF-8"?>
+<config><header><header_item key="X-BBL-Client-Version" value="02.09.01.70"/></header>
+<plate><metadata key="prediction" value="1557"/><metadata key="weight" value="3.84"/>
+<metadata key="support_used" value="true"/>
+<object identify_id="60" name="t.stl" skipped="false" /><object identify_id="15" name="clip.stl" skipped="true" />
+<filament id="1" type="PLA" used_m="1.27" used_g="3.84"/>
+<warning msg="not_support_traditional_timelapse" level="2" error_code ="10018003"  />
+</plate></config>""")
+        self.assertEqual(info["version"], "02.09.01.70")
+        self.assertEqual((info["prediction_s"], info["weight_g"], info["support_used"]), (1557, 3.84, True))
+        self.assertEqual(info["filaments"][0]["used_m"], 1.27)
+        self.assertEqual(info["warnings"][0]["msg"], "not_support_traditional_timelapse")
+        self.assertEqual([o["skipped"] for o in info["objects"]], [False, True])
+        result = sr.parse_result({"return_code": 0, "error_string": "Success.", "sliced_plates": [{
+            "feature_type_times": {"Support": 201.8}, "warning_message": "",
+            "objects": [{"name": "t.stl", "bbox": {"height": 25.0}}], "main_predication": 940.2,
+            "total_predication": 1340.8}]})
+        self.assertIsNone(result["warning_message"])
+        self.assertEqual(result["feature_times_s"]["Support"], 201.8)
+        self.assertEqual(sr.object_height({"objects": result["objects"]}, "t.stl"), 25.0)
+
+    def test_override_forms_and_validation(self):
+        overrides = sr.slicer_overrides({"slicer_overrides": {
+            "sparse_infill_density": "30%", "wall_loops": 3, "enable_support": True, "ironing": False,
+            "top_shell_thickness": 0.8}}, "model.json")
+        self.assertEqual([o["arg"] for o in overrides],
+                         ["--sparse-infill-density=30%", "--wall-loops=3", "--enable-support=1",
+                          "--ironing=0", "--top-shell-thickness=0.8"])
+        self.assertEqual({o["source"] for o in overrides}, {sr.MODEL_OVERRIDE})
+        self.assertEqual(sr.slicer_overrides({}, "x"), [])
+        for bad in ([1], {"Wall-Loops": 3}, {"wall_loops": None}, {"wall_loops": [3]}, {"a": ""},
+                    {"a": float("nan")}):
+            with self.assertRaises(sr.SettingsError, msg=repr(bad)):
+                sr.slicer_overrides({"slicer_overrides": bad}, "model.json")
+
+    def test_worst_status(self):
+        self.assertEqual(sr.worst(["ok", "skipped"]), "skipped")
+        self.assertEqual(sr.worst(["skipped", "untrusted", "ok"]), "untrusted")
+        self.assertEqual(sr.worst(["untrusted", "failed", "ok"]), "failed")
+        self.assertEqual(sr.signed(2 ** 32 - 6), -6)
+
+    def test_cad_missing_fails_conversion(self):
+        with mock.patch.object(sr.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(sr.ConversionError, "cad"):
+                sr.cad_convert(Path("a.step"), Path("a.stl"))
+
+
+class FakeSliceTest(Workshop):
+    def test_ok_without_support(self):
+        doc = self.report(self.stl("ok_cube.stl"))
+        self.assertEqual((doc["status"], doc["exit_code"]), ("ok", 0))
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "ok", part["reason"])
+        configured, supported = part["runs"]["configured"], part["runs"]["supported"]
+        argv = configured["argv"]
+        self.assertEqual(argv[:2], self.command)
+        self.assertNotIn("--orient", argv)
+        for flag, value in (("--arrange", "1"), ("--slice", "0"), ("--export-3mf", "ok_cube.gcode.3mf")):
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+        outdir = Path(argv[argv.index("--outputdir") + 1])
+        self.assertTrue(outdir.is_absolute())
+        self.assertEqual(outdir, Path(configured["folder"]))
+        self.assertTrue((outdir / "result.json").is_file())
+        settings = argv[argv.index("--load-settings") + 1].split(";")
+        self.assertEqual([Path(p).name for p in settings], ["machine.json", "process.json"])
+        self.assertEqual(Path(argv[argv.index("--load-filaments") + 1]).name, "filament.json")
+        self.assertEqual(argv[-1], str(self.parts / "ok_cube.stl"))
+        self.assertNotIn("--enable-support=1", argv)
+        self.assertIn("--enable-support=1", supported["argv"])
+        self.assertNotEqual(supported["folder"], configured["folder"])
+        summary = part["summary"]
+        self.assertIs(summary["needs_support"], False)
+        self.assertEqual(summary["support_g"], 0)
+        self.assertGreater(summary["total_g"], 0)
+        self.assertEqual(summary["time_s"], 900)
+        self.assertEqual(summary["model_time_s"], 600)
+        self.assertEqual(summary["slicer_warnings"], [])
+        self.assertTrue(any("timelapse" in w for w in configured["slicer_warnings"]))
+        self.assertEqual(doc["app_version"], "02.09.01.70")
+        self.assertEqual(doc["material"], "PLA")
+        self.assertEqual(doc["presets"]["machine"], A1)
+        self.assertEqual(set(doc["presets"]["sources"].values()), {sp.FACTORY})
+        rows = {r["key"]: r["source"] for r in part["settings_read_back"]}
+        self.assertEqual(rows["printer_model"], sp.FACTORY)
+        self.assertEqual(rows["filament_type"], sp.FACTORY)
+        self.assertTrue((self.out / "ok_cube_slice-check.gcode.3mf").is_file())
+        self.assertTrue((self.out / "presets" / "machine.json").is_file())
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(saved["parts"][0]["status"], "ok")
+        self.assertEqual(saved["model"], "part")
+        self.assertIn("created", saved)
+
+    def test_support_generated_in_supported_run(self):
+        doc = self.report(self.stl("support_t.stl"))
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "ok", part["reason"])
+        summary = part["summary"]
+        self.assertIs(summary["needs_support"], True)
+        expected = 50 * math.pi * (1.75 / 2) ** 2 * 1.24 / 1000
+        self.assertAlmostEqual(summary["support_g"], expected, places=3)
+        self.assertGreater(summary["supported_total_g"], summary["total_g"])
+        self.assertEqual(summary["supported_time_s"], 1020)
+        self.assertTrue(any("floating cantilever" in w for w in summary["slicer_warnings"]))
+        supported = part["runs"]["supported"]
+        self.assertEqual(set(supported["features"]) >= {"Support", "Support interface"}, True)
+        self.assertEqual(supported["features"]["Support"]["s"], 30.0)
+
+    def test_error_return_code_fails(self):
+        doc = self.report(self.stl("error_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual((doc["status"], doc["exit_code"]), ("failed", 1))
+        self.assertIn("-6", part["reason"])
+        self.assertIn("Failed loading", part["reason"])
+        self.assertIsNone(part["runs"]["supported"])
+
+    def test_wrong_settings_are_untrusted(self):
+        doc = self.report(self.stl("wrong_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"]), ("untrusted", 1))
+        text = " ".join(part["trust_issues"])
+        self.assertIn("Bambu Lab P1S", text)
+        self.assertIn("密度", text)
+
+    def test_other_material_than_chosen_is_untrusted(self):
+        doc = self.report(self.stl("ok_x.stl"), filament="PETG")
+        self.assertEqual(doc["material"], "PETG")
+        self.assertEqual(doc["presets"]["sources"]["filament"], sp.INFERRED)
+        self.assertEqual(doc["status"], "ok", doc["parts"][0]["reason"])
+        self.assertIn("filament_type = PETG", (Path(doc["parts"][0]["runs"]["configured"]["folder"])
+                                               / "plate_1.gcode").read_text())
+        # G-code that reads back another material than the one chosen.
+        expected = {"material": "PETG", "printer_model": None, "nozzle_mm": None, "printable_area": None}
+        run = {"settings": {"filament_type": "PLA", "filament_density": "1.24"}, "total_g": 1}
+        self.assertTrue(any("PLA" in issue for issue in sr.trust_issues(run, expected, {"models": {}})))
+
+    def test_timeout_kills_and_fails(self):
+        doc = self.report(self.stl("hang_x.stl"), timeout=1)
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "failed")
+        self.assertIn("逾時", part["reason"])
+
+    def test_absolute_e_leaves_grams_empty(self):
+        doc = self.report(self.stl("abs_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "ok", part["reason"])
+        supported = part["runs"]["supported"]
+        self.assertIsNone(supported["support_g"])
+        self.assertIn("M82", supported["extrusion_note"])
+        self.assertIsNone(supported["features"]["Support"]["g"])
+        self.assertIs(part["summary"]["needs_support"], True)  # from slice_info support_used
+        self.assertIn("M82", part["summary"]["support_note"])
+
+    def test_tilted_object_warns(self):
+        part = self.report(self.stl("tilt_x.stl"))["parts"][0]
+        self.assertEqual(part["status"], "ok")
+        self.assertTrue(any("擺向" in w for w in part["warnings"]))
+        part = self.report(self.stl("ok_y.stl"))["parts"][0]
+        self.assertFalse(any("擺向" in w for w in part["warnings"]))
+
+    def test_overrides_argv_and_sources(self):
+        self.model(slicer_overrides={"sparse_infill_density": "30%", "wall_loops": 3,
+                                     "enable_support": True, "ironing": False})
+        self.legacy(layer_height_mm=0.16)
+        doc = self.report(self.stl("ok_x.stl"))
+        part = doc["parts"][0]
+        argv = part["runs"]["configured"]["argv"]
+        for arg in ("--sparse-infill-density=30%", "--wall-loops=3", "--enable-support=1", "--ironing=0",
+                    "--layer-height=0.16"):
+            self.assertIn(arg, argv)
+        self.assertIsNone(part["runs"]["supported"])  # supports already on: one run
+        self.assertIs(part["summary"]["support_enabled_in_settings"], True)
+        sources = {o["key"]: o["source"] for o in doc["overrides"]}
+        self.assertEqual(sources["wall_loops"], sr.MODEL_OVERRIDE)
+        self.assertEqual(sources["layer_height"], "工作室設定")
+        rows = {r["key"]: (r["value"], r["source"]) for r in part["settings_read_back"]}
+        self.assertEqual(rows["enable_support"], ("1", sr.MODEL_OVERRIDE))
+        self.assertEqual(rows["layer_height"], ("0.16", "工作室設定"))
+
+    def test_layer_height_equal_to_preset_is_not_overridden(self):
+        self.legacy(layer_height_mm=0.2)
+        doc = self.report(self.stl("ok_x.stl"))
+        self.assertEqual([o["key"] for o in doc["overrides"]], ["curr_bed_type"])
+
+    def test_machine_default_bed_type_and_model_override(self):
+        doc = self.report(self.stl("ok_x.stl"))
+        self.assertIn("--curr-bed-type=Textured PEI Plate", doc["parts"][0]["runs"]["configured"]["argv"])
+        self.assertEqual(doc["overrides"][0]["source"], sp.FACTORY)
+        self.model(slicer_overrides={"curr_bed_type": "Cool Plate"})
+        argv = self.report(self.stl("ok_x.stl"))["parts"][0]["runs"]["configured"]["argv"]
+        self.assertIn("--curr-bed-type=Cool Plate", argv)
+        self.assertNotIn("--curr-bed-type=Textured PEI Plate", argv)
+        # No bed type in the project route: the project carries its own plate.
+        self.project()
+        argv = self.report(self.stl("ok_y.stl"))["parts"][0]["runs"]["configured"]["argv"]
+        self.assertFalse(any(a.startswith("--curr-bed-type=Textured") for a in argv))
+
+    def test_malformed_overrides_exit_1(self):
+        self.model(slicer_overrides={"Wall-Loops": 3})
+        code, _, err = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("slice_report: "), err)
+        self.assertIn("slicer_overrides", err)
+        self.model(slicer_overrides=["sparse_infill_density"])
+        code, _, err = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 1)
+
+    def test_project_route_argv(self):
+        project = self.project()
+        doc = self.report(self.stl("ok_x.stl"))
+        self.assertEqual(doc["settings_route"], "project")
+        self.assertEqual(doc["project"], "releases/r001/bambu/A1.3mf")
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "ok", part["reason"])
+        argv = part["runs"]["configured"]["argv"]
+        self.assertEqual(argv[-2:], [str(project.resolve()), str(self.parts / "ok_x.stl")])
+        self.assertEqual(argv[argv.index("--skip-objects") + 1], "15,22")
+        self.assertNotIn("--load-settings", argv)
+        self.assertFalse((self.out / "presets").exists())
+        self.assertEqual((doc["material"], doc["material_source"]), ("PLA", sr.PROJECT))
+        self.assertEqual({r["source"] for r in part["settings_read_back"]}, {sr.PROJECT})
+        # --no-project goes back to the presets.
+        doc = self.report(self.stl("ok_x.stl"), no_project=True)
+        self.assertEqual(doc["settings_route"], "presets")
+        # --project relative to the model folder.
+        doc = self.report(self.stl("ok_x.stl"), project="releases/r001/bambu/A1.3mf")
+        self.assertEqual(doc["settings_route"], "project")
+
+    def test_project_with_other_machine_is_untrusted_and_material_warns(self):
+        self.project(printer_model="Bambu Lab P1S", printer_settings_id="Bambu Lab P1S 0.4 nozzle",
+                     filament_type=["PETG"])
+        doc = self.report(self.stl("ok_x.stl"), filament="PLA")
+        self.assertTrue(any("PLA" in w and "PETG" in w for w in doc["warnings"]))
+        # The fake slicer echoes the project's machine: it matches the project, so the part is trusted.
+        self.assertEqual(doc["parts"][0]["status"], "ok", doc["parts"][0]["reason"])
+        self.assertEqual(doc["material"], "PETG")
+
+    def test_several_projects_skip(self):
+        self.project("A1 fit.3mf")
+        self.project("A1 final.3mf")
+        code, out, _ = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 3)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        reason = saved["parts"][0]["reason"]
+        self.assertEqual(saved["parts"][0]["status"], "skipped")
+        self.assertIn("A1 fit.3mf", reason)
+        self.assertIn("A1 final.3mf", reason)
+        self.assertIn("[skipped]", out)
+
+    def test_no_executable_skips_with_exit_3(self):
+        code, out, _ = self.cli("part", self.stl("ok_a.stl"), self.stl("ok_b.stl"), "--output", self.out,
+                                command=None)
+        self.assertEqual(code, 3)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual([p["status"] for p in saved["parts"]], ["skipped", "skipped"])
+        self.assertIn("找不到 Bambu Studio", saved["parts"][0]["reason"])
+        self.assertIn("[skipped]", out)
+        self.assertFalse((self.out / "presets").exists())
+
+    def test_missing_slicer_path_skips(self):
+        code, _, _ = self.cli("part", self.stl("ok_a.stl"), "--output", self.out, "--slicer",
+                              self.base / "missing.exe", command=None)
+        self.assertEqual(code, 3)
+
+    def test_undecided_presets_skip(self):
+        self.write(self.config / "workshop.local.json", {})
+        doc = self.report(self.stl("ok_x.stl"))
+        self.assertEqual((doc["status"], doc["exit_code"]), ("skipped", 3))
+        self.assertIn("無法決定", doc["parts"][0]["reason"])
+
+    def test_most_severe_status_across_parts(self):
+        doc = self.report(self.stl("ok_a.stl"), self.stl("wrong_b.stl"))
+        self.assertEqual([p["status"] for p in doc["parts"]], ["ok", "untrusted"])
+        self.assertEqual((doc["status"], doc["exit_code"]), ("untrusted", 1))
+        doc = self.report(self.stl("ok_a.stl"), self.stl("wrong_b.stl"), self.stl("error_c.stl"))
+        self.assertEqual(doc["status"], "failed")
+        self.assertTrue((self.out / "ok_a_slice-check.gcode.3mf").is_file())
+
+    def test_same_stem_parts_get_their_own_folders(self):
+        first = self.stl("ok_a.stl")
+        second = box_stl(self.parts / "other" / "ok_a.stl")
+        doc = self.report(first, second)
+        folders = {p["runs"]["configured"]["folder"] for p in doc["parts"]}
+        self.assertEqual(len(folders), 2)
+        self.assertTrue((self.out / "ok_a-2_slice-check.gcode.3mf").is_file())
+
+    def test_nothing_left_in_cwd(self):
+        work = self.base / "cwd"
+        work.mkdir()
+        box_stl(work / "ok_cube.stl")
+        before = os.getcwd()
+        os.chdir(work)
+        try:
+            code, out, err = self.cli("part", "ok_cube.stl", "--output", self.out)
+        finally:
+            os.chdir(before)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(p.name for p in work.iterdir()), ["ok_cube.stl"])
+        self.assertFalse(any(self.root.glob("**/result.json")))
+        self.assertIn("需要支撐", out)
+        self.assertIn("以 PLA 計算", out)
+
+    def test_relative_output_resolves_against_cwd(self):
+        work = self.base / "cwd"
+        box_stl(work / "ok_cube.stl")
+        doc = sr.report("part", ["ok_cube.stl"], "work/slice", root=self.root, cwd=work, dirs=self.dirs,
+                        command=self.command)
+        self.assertEqual(doc["status"], "ok")
+        self.assertTrue((work / "work" / "slice" / sr.REPORT_NAME).is_file())
+
+    def test_step_conversion(self):
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+
+        def fails(src, dst, tolerance):
+            raise sr.ConversionError("cad 服務沒有在執行，請先執行 `cad server start`")
+
+        doc = self.report(step, converter=fails)
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"]), ("failed", 1))
+        self.assertIn("cad server start", part["reason"])
+        calls = []
+
+        def converts(src, dst, tolerance):
+            calls.append((Path(src), Path(dst), tolerance))
+            box_stl(Path(dst), (10, 10, 12))
+
+        doc = self.report(step, converter=converts, tolerance=0.01)
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "ok", part["reason"])
+        self.assertEqual(calls, [(step.resolve(), self.out / "ok_body.stl", 0.01)])
+        self.assertEqual(part["mesh"], str(self.out / "ok_body.stl"))
+        self.assertEqual(part["runs"]["configured"]["argv"][-1], str(self.out / "ok_body.stl"))
+
+    def test_missing_and_unsupported_inputs_fail(self):
+        doc = self.report(self.parts / "nothing.stl")
+        self.assertEqual(doc["parts"][0]["status"], "failed")
+        doc = self.report(self.write(self.parts / "ok.obj", "o x"))
+        self.assertEqual(doc["parts"][0]["status"], "failed")
+
+    def test_text_and_json_output(self):
+        code, out, _ = self.cli("part", self.stl("support_t.stl"), "--output", self.out)
+        self.assertEqual(code, 0)
+        self.assertIn("Slice report for part (Bambu Studio 02.09.01.70)", out)
+        self.assertIn("support_t.stl  [ok]", out)
+        self.assertIn("需要支撐        是", out)
+        self.assertIn("支撐用料        約", out)
+        self.assertIn(f"設定            {A1} / {A1_PROCESS} / Bambu PLA Basic @BBL A1 [{sp.FACTORY}]", out)
+        code, out, _ = self.cli("part", self.stl("ok_x.stl"), "--output", self.out, "--json")
+        self.assertEqual(json.loads(out)["status"], "ok")
+
+
+def real_studio():
+    dirs = sp.studio_dirs()
+    if not dirs["executable"] or not dirs["install"]:
+        return None
+    try:
+        sp.flatten("machine", A1, {"config": None, "install": dirs["install"]})
+    except sp.SettingsError:
+        return None
+    return dirs
+
+
+@unittest.skipUnless(real_studio(), "needs Bambu Studio with the Bambu Lab A1 0.4 nozzle preset")
+class BambuStudioIntegrationTest(unittest.TestCase):
+    def test_cube_and_upright_t(self):
+        real = real_studio()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "repo"
+            config = root / "config"
+            config.mkdir(parents=True)
+            (config / "workshop.json").write_text(json.dumps({"units": "mm", "print_defaults": NULLS}),
+                                                  encoding="utf-8")
+            shutil.copy(ROOT / "config" / "printer-catalog.json", config)
+            (config / "workshop.local.json").write_text(json.dumps(
+                {"print_defaults": {"printer": "Bambu Lab A1", "nozzle_mm": 0.4}}), encoding="utf-8")
+            model = root / "models" / "part" / "model.json"
+            model.parent.mkdir(parents=True)
+            model.write_text(json.dumps({"name": "part", "parameters_mm": {}, "print_overrides": {}}),
+                             encoding="utf-8")
+            extrusion_stl(base / "cube.stl", [(0, 0), (20, 0), (20, 20), (0, 20)], [(0, 1, 2), (0, 2, 3)], 20)
+            # A 10 x 10 x 20 post under a 40 x 10 x 5 slab: the slab's arms overhang.
+            extrusion_stl(base / "t.stl", [(15, 0), (25, 0), (25, 20), (40, 20), (40, 25), (0, 25), (0, 20), (15, 20)],
+                          [(0, 1, 2), (0, 2, 7), (6, 7, 5), (7, 2, 4), (7, 4, 5), (2, 3, 4)], 10)
+            dirs = {"config": None, "install": real["install"], "executable": real["executable"]}
+            doc = sr.report("part", ["cube.stl", "t.stl"], "slice", root=root, cwd=base, dirs=dirs)
+            cube, tee = doc["parts"]
+            self.assertEqual(cube["status"], "ok", cube["reason"])
+            self.assertGreater(cube["summary"]["total_g"], 0)
+            self.assertIs(cube["summary"]["needs_support"], False)
+            self.assertEqual(tee["status"], "ok", tee["reason"])
+            self.assertIs(tee["summary"]["needs_support"], True)
+            self.assertGreater(tee["summary"]["support_g"], 0)
+            self.assertFalse(any("擺向" in w for w in cube["warnings"] + tee["warnings"]))
+            self.assertEqual(sorted(p.name for p in base.iterdir()), ["cube.stl", "repo", "slice", "t.stl"])
+            # PETG presets refuse the command line's default Cool Plate; the machine's bed type is passed.
+            doc = sr.report("part", ["cube.stl"], "petg", root=root, cwd=base, dirs=dirs, filament="PETG")
+            cube = doc["parts"][0]
+            self.assertEqual(cube["status"], "ok", cube["reason"])
+            read = {r["key"]: r["value"] for r in cube["settings_read_back"]}
+            self.assertEqual(read["filament_type"], "PETG")
+
+
+class MeshFixtureTest(unittest.TestCase):
+    def test_extrusions_are_closed_and_outward(self):
+        from tools import measure_mesh
+        with tempfile.TemporaryDirectory() as tmp:
+            t = extrusion_stl(Path(tmp) / "t.stl",
+                              [(15, 0), (25, 0), (25, 20), (40, 20), (40, 25), (0, 25), (0, 20), (15, 20)],
+                              [(0, 1, 2), (0, 2, 7), (6, 7, 5), (7, 2, 4), (7, 4, 5), (2, 3, 4)], 10)
+            data = measure_mesh.measure(t)
+            self.assertTrue(data["valid"])
+            self.assertEqual(data["normals"], "outward")
+            self.assertEqual(data["bounds"]["size"], [40.0, 10.0, 25.0])
+            self.assertAlmostEqual(data["volume_mm3"], 10 * 20 * 10 + 40 * 5 * 10)
+
+
+if __name__ == "__main__":
+    unittest.main()
