@@ -6,6 +6,7 @@ Nothing is written to the real models/ folder.
 """
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from xml.sax.saxutils import escape, quoteattr
+import zipfile
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -23,6 +26,39 @@ MODEL_FOLDERS = ("references", "src", "work", "releases")
 INVALID_IDS = ("1abc", "Zz", "a_b", "con")
 REMIX_HEADINGS = ("## 來源與授權", "## 原件基線", "## 保持不變的特徵", "## 這次的變更")
 STEP_BYTES = b"ISO-10303-21;\nHEADER;\nENDSEC;\n"
+UPSTREAM_KEYS = ["url", "title", "author", "license", "retrieved", "route", "files"]
+MAKERWORLD_METADATA = {
+    "Application": "BambuStudio-01.10.01.50",
+    "CopyRight": '"[]"',
+    "Description": "&lt;p&gt;This is a gadget ...&lt;/p&gt;",
+    "DesignModelId": "US6ea53277ae1d80",
+    "DesignProfileId": "78051305",
+    "Designer": "Factory_LNG",
+    "License": "Standard Digital File License",
+    "Origin": "original",
+    "ProfileTitle": "0.2mm layer, 2 walls, 15% infill",
+    "Title": "Camera Rig for Sony ZV1",
+}
+PLAIN_BAMBU_METADATA = {name: "" for name in ("Title", "Designer", "License", "Origin", "DesignModelId")}
+PLAIN_BAMBU_METADATA["Application"] = "BambuStudio-01.10.01.50"
+
+
+def make_3mf(metadata):
+    """Return the bytes of a minimal 3MF whose model carries the given metadata."""
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">']
+    for name, value in metadata.items():
+        lines.append(f" <metadata name={quoteattr(name)}>{escape(value)}</metadata>")
+    lines += [" <resources/>", " <build/>", "</model>"]
+    content_types = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                     '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+                     '</Types>')
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("3D/3dmodel.model", "\n".join(lines).encode("utf-8"))
+    return buffer.getvalue()
 
 
 class NewModelTest(unittest.TestCase):
@@ -217,6 +253,124 @@ class NewModelTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         copied = self.models / "cable-hook" / "references" / "vendor" / "hook.stp"
         self.assertEqual(copied.read_bytes(), STEP_BYTES)
+
+    def upstream_of(self, model_id):
+        return json.loads((self.models / model_id / "model.json").read_text(encoding="utf-8"))["upstream"]
+
+    def assert_details(self, upstream, url, title, author, license):
+        self.assertEqual((upstream["url"], upstream["title"], upstream["author"], upstream["license"]),
+                         (url, title, author, license))
+
+    def test_step_source_has_no_3mf_details(self):
+        source = self.write_download("hook.step", STEP_BYTES)
+        result = self.run_tool("cable-hook", "理線掛勾", "--from", str(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.upstream_of("cable-hook")), UPSTREAM_KEYS)
+        self.assertNotIn(" from ", result.stdout)
+
+    def test_3mf_details_fill_upstream(self):
+        data = make_3mf(MAKERWORLD_METADATA)
+        source = self.write_download("CameraRig.3mf", data)
+        result = self.run_tool("camera-rig", "相機握把", "--from", str(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        copied = self.models / "camera-rig" / "references" / "vendor" / "CameraRig.3mf"
+        self.assertEqual(copied.read_bytes(), data)
+        digest = hashlib.sha256(data).hexdigest()
+        upstream = self.upstream_of("camera-rig")
+        self.assertEqual(list(upstream), UPSTREAM_KEYS[:4] + ["design_model_id"] + UPSTREAM_KEYS[4:])
+        self.assert_details(upstream, "", "Camera Rig for Sony ZV1", "Factory_LNG", "Standard Digital File License")
+        self.assertEqual(upstream["design_model_id"], "US6ea53277ae1d80")
+        self.assertEqual(upstream["route"], "")
+        self.assertEqual(upstream["files"],
+                         [{"path": "references/vendor/CameraRig.3mf", "sha256": digest, "units": ""}])
+        self.assertEqual(result.stdout.splitlines(), [
+            "Created models/camera-rig",
+            f"  references/vendor/CameraRig.3mf  sha256 {digest}",
+            "  title from CameraRig.3mf: Camera Rig for Sony ZV1",
+            "  author from CameraRig.3mf: Factory_LNG",
+            "  license from CameraRig.3mf: Standard Digital File License",
+            "  design_model_id from CameraRig.3mf: US6ea53277ae1d80",
+        ])
+        self.assertEqual([p.name for p in self.models.glob(".new-*")], [])
+
+    def test_3mf_chinese_title_and_web_origin(self):
+        metadata = dict(MAKERWORLD_METADATA, Title="  桌邊理線夾  ", Origin="https://example.com/models/1")
+        source = self.write_download("clip.3mf", make_3mf(metadata))
+        result = self.run_tool("cable-clip", "理線夾", "--from", str(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        raw = (self.models / "cable-clip" / "model.json").read_bytes()
+        self.assertIn("桌邊理線夾".encode("utf-8"), raw)
+        upstream = json.loads(raw.decode("utf-8"))["upstream"]
+        self.assertEqual(upstream["title"], "桌邊理線夾")
+        self.assertEqual(upstream["url"], "https://example.com/models/1")
+        self.assertIn("  title from clip.3mf: 桌邊理線夾", result.stdout)
+        self.assertIn("  url from clip.3mf: https://example.com/models/1", result.stdout)
+
+    def test_command_line_details_win_over_3mf(self):
+        metadata = dict(MAKERWORLD_METADATA, Origin="https://example.com/models/1")
+        source = self.write_download("CameraRig.3mf", make_3mf(metadata))
+        result = self.run_tool("camera-rig", "相機握把", "--from", str(source),
+                               "--source-url", "https://makerworld.com/x", "--source-title", "我的標題",
+                               "--author", "someone", "--license", "CC BY 4.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upstream = self.upstream_of("camera-rig")
+        self.assert_details(upstream, "https://makerworld.com/x", "我的標題", "someone", "CC BY 4.0")
+        self.assertEqual(upstream["design_model_id"], "US6ea53277ae1d80")
+        for key in ("url", "title", "author", "license"):
+            self.assertNotIn(f"  {key} from ", result.stdout)
+        self.assertIn("  design_model_id from CameraRig.3mf: US6ea53277ae1d80", result.stdout)
+
+    def test_plain_bambu_3mf_leaves_details_empty(self):
+        source = self.write_download("part.3mf", make_3mf(PLAIN_BAMBU_METADATA))
+        result = self.run_tool("plain-part", "零件", "--from", str(source))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upstream = self.upstream_of("plain-part")
+        self.assertEqual(list(upstream), UPSTREAM_KEYS)
+        self.assert_details(upstream, "", "", "", "")
+        self.assertNotIn(" from ", result.stdout)
+        self.assertNotIn("could not be read", result.stdout)
+
+    def test_several_3mf_agree_or_differ(self):
+        first = self.write_download("body.3mf", make_3mf(
+            {"Designer": "Factory_LNG", "License": "CC BY 4.0", "Title": "Body"}))
+        second = self.write_download("lid.3mf", make_3mf(
+            {"Designer": "Factory_LNG", "License": "Standard Digital File License", "Title": " "}))
+        result = self.run_tool("camera-rig", "相機握把", "--from", str(first), "--from", str(second))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upstream = self.upstream_of("camera-rig")
+        self.assert_details(upstream, "", "Body", "Factory_LNG", "")
+        self.assertNotIn("design_model_id", upstream)
+        self.assertIn("  author from body.3mf, lid.3mf: Factory_LNG", result.stdout)
+        self.assertIn("  title from body.3mf: Body", result.stdout)
+        self.assertIn("  license differs between the 3MF files; left empty", result.stdout)
+        self.assertNotIn("license from", result.stdout)
+
+    def test_unreadable_3mf_is_still_copied(self):
+        def zip_of(entries):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                for entry, text in entries.items():
+                    archive.writestr(entry, text)
+            return buffer.getvalue()
+
+        cases = {
+            "not-zip.3mf": b"solid not a zip\n",
+            "no-model.3mf": zip_of({"[Content_Types].xml": "<Types/>"}),
+            "bad-xml.3mf": zip_of({"3D/3dmodel.model": "<model><metadata name='Title'>x</model"}),
+        }
+        for index, (name, data) in enumerate(cases.items()):
+            with self.subTest(name=name):
+                model_id = f"broken-{index}"
+                source = self.write_download(name, data)
+                result = self.run_tool(model_id, "壞檔", "--from", str(source))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                copied = self.models / model_id / "references" / "vendor" / name
+                self.assertEqual(copied.read_bytes(), data)
+                upstream = self.upstream_of(model_id)
+                self.assertEqual(upstream["files"][0]["sha256"], hashlib.sha256(data).hexdigest())
+                self.assertEqual(list(upstream), UPSTREAM_KEYS)
+                self.assert_details(upstream, "", "", "", "")
+                self.assertEqual(result.stdout.count(f"  {name}: source details could not be read"), 1)
 
 
 if __name__ == "__main__":

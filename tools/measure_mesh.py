@@ -10,11 +10,14 @@ folder; a relative path is taken from that folder:
 Reads binary and ASCII STL (a binary file is recognised by its size, even when its header begins
 with "solid"). Vertices with exactly equal coordinates are merged; triangles that repeat a vertex are
 counted as degenerate and left out. Reports shells (connected triangles, listed as "solids" for tools
-that read measure_step.py reports), whether each is watertight (every edge used by exactly two
-triangles) and consistently wound (each shared edge traversed once in each direction), bounding boxes,
-and, only for a closed and consistently wound mesh or shell, its volume. The volume is the absolute
-value of the summed signed tetrahedron volumes, so a mesh whose normals all point inward (negative
-sum) still gets its volume; "normals" says which way they point. All lengths in mm, rounded to 0.001.
+that read measure_step.py reports), whether each is watertight (no edge used an odd number of times:
+an edge used once is a hole's rim) and consistently wound (each edge traversed as often one way as the
+other), bounding boxes, and, only for a closed and consistently wound mesh or shell, its volume. An
+edge used by more than two triangles is counted apart: bodies that touch along an edge share it once
+their equal vertices are merged, which is common in downloaded files and is not a hole. The volume
+is the absolute value of the summed signed tetrahedron volumes, so a mesh whose normals all point
+inward (negative sum) still gets its volume; "normals" says which way they point. Bodies that
+overlap are counted twice in it. All lengths in mm, rounded to 0.001.
 """
 
 import argparse
@@ -130,30 +133,32 @@ def measure(path, units="mm"):
     if not faces:
         raise MeshError("every triangle is degenerate (repeats a vertex)")
 
-    directed, undirected = {}, {}
+    # Each edge: how often it runs from its lower vertex to its higher one, how often back, a triangle on it.
+    edges = {}
     parent = list(range(len(faces)))
     for t, (a, b, c) in enumerate(faces):
-        for edge in ((a, b), (b, c), (c, a)):
-            directed[edge] = directed.get(edge, 0) + 1
-            key = (edge[0], edge[1]) if edge[0] < edge[1] else (edge[1], edge[0])
-            entry = undirected.get(key)
+        for start, end in ((a, b), (b, c), (c, a)):
+            forward = start < end
+            key = (start, end) if forward else (end, start)
+            entry = edges.get(key)
             if entry is None:
-                undirected[key] = [1, t]
+                edges[key] = [1, 0, t] if forward else [0, 1, t]
             else:
-                entry[0] += 1
-                ra, rb = find(parent, entry[1]), find(parent, t)
+                entry[0 if forward else 1] += 1
+                ra, rb = find(parent, entry[2]), find(parent, t)
                 if ra != rb:
                     parent[rb] = ra
 
     roots = [find(parent, t) for t in range(len(faces))]
-    open_edges, misrouted = {}, {}
-    for key, (count, t) in undirected.items():
-        if count != 2:
-            open_edges[roots[t]] = open_edges.get(roots[t], 0) + 1
-    for (a, b), count in directed.items():
-        if count > 1:
-            root = roots[undirected[(a, b) if a < b else (b, a)][1]]
+    open_edges, shared_edges, misrouted = {}, {}, {}
+    for forward, backward, t in edges.values():
+        root, uses = roots[t], forward + backward
+        if uses % 2:
+            open_edges[root] = open_edges.get(root, 0) + 1
+        elif forward != backward:
             misrouted[root] = misrouted.get(root, 0) + 1
+        if uses > 2:
+            shared_edges[root] = shared_edges.get(root, 0) + 1
 
     # Signed volumes about a point near the mesh, which keeps the sums accurate far from the origin.
     ox, oy, oz = vertices[faces[0][0]]
@@ -174,6 +179,7 @@ def measure(path, units="mm"):
         total_signed += shell["signed"]
         solids.append({"valid": watertight and winding, "watertight": watertight, "winding_consistent": winding,
                        "triangles": len(shell["faces"]), "open_edges": open_edges.get(root, 0),
+                       "nonmanifold_edges": shared_edges.get(root, 0),
                        "bounds": bbox_dict(lo, hi),
                        "volume_mm3": r3(abs(shell["signed"])) if watertight and winding else None,
                        "_key": (lo, len(shell["faces"]))})
@@ -203,6 +209,7 @@ def measure(path, units="mm"):
         "watertight": watertight,
         "winding_consistent": winding,
         "open_edges": sum(open_edges.values()),
+        "nonmanifold_edges": sum(shared_edges.values()),
         "normals": (("outward" if total_signed > 0 else "inward") if closed else None),
         "bounds": bounds,
         "volume_mm3": r3(abs(total_signed)) if closed else None,
@@ -219,9 +226,11 @@ def fmt(values):
 
 
 def condition(item):
-    parts = ["watertight" if item["watertight"] else f"NOT watertight ({item['open_edges']} open or over-shared edges)"]
+    parts = ["watertight" if item["watertight"] else f"NOT watertight ({item['open_edges']} open edges)"]
     if not item["winding_consistent"]:
         parts.append("inconsistent winding")
+    if item["nonmanifold_edges"]:
+        parts.append(f"{item['nonmanifold_edges']} edges shared by more than two triangles (bodies that touch)")
     return ", ".join(parts)
 
 

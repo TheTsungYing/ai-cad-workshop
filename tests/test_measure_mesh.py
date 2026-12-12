@@ -164,8 +164,39 @@ class MeasureMeshTest(unittest.TestCase):
         self.assertIsNone(data["solids"][0]["volume_mm3"])
         self.assertEqual(data["bounds"]["size"], [30.0, 20.0, 4.0])
         text = self.run_tool(path).stdout
-        self.assertIn("NOT watertight (3 open or over-shared edges)", text)
+        self.assertIn("NOT watertight (3 open edges)", text)
+        self.assertEqual((data["open_edges"], data["nonmanifold_edges"]), (3, 0))
         self.assertIn("volume not measured (the mesh is not closed)", text)
+
+    def test_boxes_touching_along_an_edge_are_closed(self):
+        # Downloaded files often hold bodies that touch: merged vertices make them share an edge,
+        # used by four triangles. That is not a hole, and the volume is still the sum.
+        touching = box((10, 10, 5)) + box((10, 10, 5), origin=(10, 10, 0))
+        path = write_binary(self.folder / "touching.stl", touching)
+        data = self.measure(path)
+        self.assertTrue(data["watertight"])
+        self.assertTrue(data["winding_consistent"])
+        self.assertTrue(data["valid"])
+        self.assertEqual((data["open_edges"], data["nonmanifold_edges"]), (0, 1))
+        self.assertEqual(data["solid_count"], 1)  # joined through the shared edge
+        self.assertEqual(data["volume_mm3"], 1000.0)
+        self.assertEqual(data["normals"], "outward")
+        text = self.run_tool(path).stdout
+        self.assertIn("1 shell, watertight, 1 edges shared by more than two triangles (bodies that touch)", text)
+        self.assertNotIn("NOT watertight", text)
+
+    def test_edge_used_three_times_is_open(self):
+        # A stray triangle hung on a box's edge: that edge is used three times, its other two once.
+        fin = [((0.0, 0.0, 0.0), (30.0, 0.0, 0.0), (15.0, -5.0, 0.0))]
+        data = self.measure(write_binary(self.folder / "fin.stl", box((30, 20, 4)) + fin))
+        self.assertFalse(data["watertight"])
+        self.assertEqual((data["open_edges"], data["nonmanifold_edges"]), (3, 1))
+        self.assertIsNone(data["volume_mm3"])
+
+    def test_closed_box_has_no_shared_or_open_edges(self):
+        data = self.measure(write_binary(self.folder / "plain.stl", box((30, 20, 4))))
+        self.assertEqual((data["open_edges"], data["nonmanifold_edges"]), (0, 0))
+        self.assertEqual(data["solids"][0]["nonmanifold_edges"], 0)
 
     def test_one_flipped_triangle(self):
         triangles = box((30, 20, 4))
