@@ -869,6 +869,16 @@ def requirement(key, required, measured=None, result="not_set", detail=None, run
             "detail": detail, "run": run}
 
 
+def printed_run(summary, supports):
+    """The run that matches how the part would really be printed: "supported" when it needs
+    supports, they are not forbidden (`supports` is the print_requirements value) and that run
+    reported a time; otherwise "configured"."""
+    summary = summary or {}
+    if supports != "none" and summary.get("needs_support") is True and summary.get("supported_time_s") is not None:
+        return "supported"
+    return "configured"
+
+
 def judge(part, requirements):
     """Judge one part against the model's print_requirements; a list in a fixed key order."""
     requirements = requirements or {}
@@ -907,8 +917,8 @@ def judge(part, requirements):
                                    summary.get("support_run") if sliced else None))
 
     # Time and filament come from the slice that matches how the part would really be printed.
-    use_supported = (supports != "none" and needs is True and summary.get("supported_time_s") is not None)
-    run = "supported" if use_supported else "configured"
+    run = printed_run(summary, supports)
+    use_supported = run == "supported"
     figures = {
         "max_time_min": (summary.get("supported_time_s") if use_supported else summary.get("time_s"), 60),
         "max_filament_g": (summary.get("supported_total_g") if use_supported else summary.get("total_g"), 1),
