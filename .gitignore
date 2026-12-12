@@ -1,6 +1,9 @@
 # Each workshop keeps its designs, references and releases locally.
 /models/
 
+# Working specs for changes to the workshop itself; drafted locally before development.
+/specs/
+
 # Local Python environments and generated caches.
 .venv/
 venv/
