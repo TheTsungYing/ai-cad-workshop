@@ -35,7 +35,7 @@ python tools/check_setup.py
 | --- | --- |
 | `Python 3.x.y` | 目前執行的 Python 版本；低於 3.10 會另行標示 |
 | `Blender (optional): ...` | 找到的 Blender 位置，或 `not found ...`。只有製作有機外形時需要 |
-| `Bambu Studio (optional): ...` | 找到的 Bambu Studio 位置，或 `not found ...`。切片時使用 |
+| `Bambu Studio (optional): ...` | 找到的 Bambu Studio 位置，或 `not found ...`。切片時使用；交付前的[背景切片](#背景切片)也靠它，沒有時略過 |
 | `cad 0.11.xx` | text-to-cad 命令列的版本 |
 | `Note: this workshop was verified with cad 0.11.23; found ...` | 版本與參考版本不同。這是提示，不是錯誤；第 4 步的測試才是判準 |
 | `Missing cad on PATH ...` | 沒有安裝 cad，進行第 3 步 |
@@ -126,6 +126,7 @@ python tools/printers.py use desk-cable-clip 小台
 - 用 `catalog "Ender"` 可列出候選，再確認完整型號。表外機先查原廠，可用 `add "完整機型" --custom --source "https://..." --factory-volume X Y Z --factory-nozzle 0.4` 保存原廠資料。缺資料的選項可省略。只知道床面長寬時可填 `--factory-volume 250 220 "?"`，之後檢查只會把高度標成未知。
 - 實際範圍與原廠不同，說明兩組數字。使用者確認改裝或實測後，用 `edit 家用 --volume X Y Z --confirm-volume` 記住。H2D 用 `print_settings.py <id> --mode single` 或 `--mode dual` 指定本次模式，固定模式可用 `printers.py edit <名稱> --mode dual`。
 - 設備存在本機 `config/workshop.local.json`。舊式 `print_defaults` 仍有效。第一次登記同一款實機會帶入舊設定。未綁定的舊模型沿用舊資料；缺少紀錄時，等它需要列印再選機並用 `use` 記住。
+- 有安裝 Bambu Studio 時，第一次[背景切片](#背景切片)會把它目前選的機型、列印設定與耗材記進同一個檔案的 `slicer_presets`，並說明記了什麼。使用者不需要另外準備。
 - `config/printer-catalog.json` 每款附原廠來源與核對日期。隨機噴嘴與支援的選配口徑分開記。實際材料依使用者選擇，層高、溫度與速度依本次切片設定。
 
 ## 參考版本
@@ -264,6 +265,70 @@ H2D 的切片專案可能記錄整個平台的寬度。設備與專案都選 H2D
 
 將 `print-settings.json` 隨新版本保存。重印時從模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --compare releases/r001/print-settings.json`。本次臨時換機可加 `--device 小台`。只針對變動重查，例如換噴嘴要複驗薄壁與細節。舊版若沒有快照，參考當版 `release.md`，未記錄的欄位保留待確認。
 
+### 背景切片
+
+幾何檢查只能推測切片的結果。交付前讓 Bambu Studio 在背景實際切一次，不會開啟視窗，再把結果讀回來。在模型資料夾執行，每個列印件給一個檔案：
+
+```powershell
+python ../../tools/slice_report.py desk-cable-clip work/r001/desk-cable-clip_r001.step --output work/r001/slice
+python ../../tools/slice_report.py pen-box work/r001/body.step work/r001/lid.step --output work/r001/slice
+python ../../tools/slice_report.py desk-cable-clip work/r001/desk-cable-clip_r001.step --output work/r001/slice --filament PETG
+```
+
+STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執行中；STL 與 3MF 直接使用。零件照檔案的座標軸切，不自動轉向。
+
+它回報六項：
+
+| 項目 | 怎麼得到 |
+| --- | --- |
+| 需不需要支撐 | 設定沒開支撐時多切一次並打開支撐，看有沒有產生支撐料。沒開支撐的切片一定沒有支撐，不能拿來判斷 |
+| 支撐約幾克 | 把 G-code 裡支撐區段的擠出量加總，是估算值 |
+| 總用料 | 切片器的數字 |
+| 預估時間 | 切片器的估計，含開機準備流程 |
+| 切片器警告 | 例如懸空、超出盤面 |
+| 實際採用的設定 | 從切好的 G-code 讀回，並標明來源 |
+
+設定的來源依序是：
+
+1. 該模型的 Bambu Studio 專案檔。用 `--project` 指定，或取最新一版 `bambu/` 內唯一的 3MF；有多個時會列出候選，`--no-project` 略過。
+2. 工作室記的切片設定。
+3. Bambu Studio 目前選的機型、列印設定與耗材。第一次切片時採用並記進 `config/workshop.local.json`，只在它的機型和工作室的機型相同時採用。
+4. 原廠預設：依工作室的機型與噴嘴，取該機型設定檔指定的預設列印設定與耗材。
+
+材料依序取 `--filament`、該模型的 `print_overrides.filament` 第一項、工作室設定的第一種。使用者說「這件用 PETG」時先寫入 `print_overrides.filament`，之後每次切片都用它。沒有指定時以第一種材料計算，報告會標明；換材料後時間與用料略有不同。
+
+| 狀態 | 意思 | 結束碼 |
+| --- | --- | --- |
+| `ok` | 切片完成，回讀的機型、噴嘴、成型範圍與耗材都和預期相同 | 0 |
+| `failed` | 切片器回報錯誤、逾時或轉檔失敗 | 1 |
+| `untrusted` | 切片完成，但回讀的設定和預期不同。數字不採計 | 1 |
+| `skipped` | 找不到 Bambu Studio，或無法決定設定 | 3 |
+
+`failed`、`untrusted` 與 `skipped` 都不擋交付：照常交付模型，`release.md` 的切片進度維持待確認並寫明原因。
+
+沒有專案檔時，列印板類型取該機型在 Bambu Studio 新專案的預設（A1 是 Textured PEI Plate），報告的「覆寫」會列出來。少了這一項，命令列會以 Cool Plate 切片，PETG 這類耗材會被拒絕。實際用別種列印板時，在 `slicer_overrides` 加 `curr_bed_type`。
+
+其他選項：`--tolerance` 指定 STEP 轉網格的公差（有配合的零件依上游 `exports.md` 的 Mesh tolerance），`--timeout` 是每次切片的秒數上限（預設 300），`--slicer` 指定 Bambu Studio 執行檔的位置，`--json` 輸出完整報告。
+
+輸出資料夾內有 `slice-report.json`（隨版保存）、`<零件>_slice-check.gcode.3mf`（只供檢查）、`presets/`（這次用的完整設定檔）、轉出的網格，以及 `runs/<零件>/` 下每次切片的原始輸出。切片檔沒有經過使用者在畫面上確認擺盤與支撐，要列印時仍在 Bambu Studio 開啟模型、確認後另存專案。
+
+查詢與更新工作室記的切片設定，在工作室根目錄執行：
+
+```powershell
+python tools/slicer_presets.py show
+python tools/slicer_presets.py show desk-cable-clip --filament PETG
+python tools/slicer_presets.py remember
+python tools/slicer_presets.py set-filament PETG "Generic PETG @BBL A1"
+```
+
+- `show` 列出這次會用的機型、列印設定與耗材設定檔及各自的來源，不寫入任何檔案。Bambu Studio 目前選的和工作室記的不同時會提醒。
+- `remember` 重新讀取 Bambu Studio 目前的選擇並取代紀錄。使用者在 Bambu Studio 換了層高或耗材、並確認以後都用新的設定時執行。Bambu Studio 選的機型和工作室的機型不同時它會拒絕，先用 `printers.py` 更新設備或在 Bambu Studio 改選。
+- `set-filament` 指定某種材料用哪個耗材設定檔。沒有指定時，工具會找適用這台機型的 `Generic <材料>` 設定檔，並在報告標為推定；找不到或有多個時列出候選，請使用者指定。
+- Bambu Studio 目前選的機型或噴嘴和工作室的設定不同時，工具不採用它的選擇，改用工作室機型與噴嘴的原廠預設，並提醒。
+- 單一模型要用不同的切片設定時，在它的 `model.json` 加 `slicer_overrides`，鍵名用 Bambu Studio 的設定名稱，例如 `{"sparse_infill_density": "30%", "wall_loops": 3}`。
+
+用工作室紀錄或原廠預設切出來的數字，在使用者沒有另外調整設定時才會和 Bambu Studio 畫面上一致。命令列的行為依 Bambu Studio 版本而異，這個流程在 2.9.1 驗證過。
+
 ### 交付
 
 1. 匯出和核對都在 `work/` 下的暫存目錄進行（上例為 `work/r001/`）。
@@ -272,6 +337,7 @@ H2D 的切片專案可能記錄整個平台的寬度。設備與專案都選 H2D
    - `releases/r001/desk-cable-clip_r001.geometry.3mf`（需要幾何 3MF 時）
    - `releases/r001/desk-cable-clip_r001.png`
    - `releases/r001/release.md` 與本版 `print-settings.json`，說明由 `templates/release.md` 開始填寫
+   - `releases/r001/slice-report.json`（有背景切片時）。`_slice-check.gcode.3mf` 留在 `work/`
    - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
 3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
 

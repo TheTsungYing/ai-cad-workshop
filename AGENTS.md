@@ -51,6 +51,7 @@
 - 設備設定以 `python tools/print_settings.py [<id>]` 查詢。模型的 `print_overrides` 優先於綁定設備、原廠規格與通用設定。具名設備保存在不進版控的 `config/workshop.local.json`。新模型綁定當時的預設機，舊模型未綁定時沿用舊設定。單件換機用 `printers.py use`，更換預設機用 `printers.py default`。表外機型先查原廠，只在資料不足影響設計時補問。
 - 設計前用 `print_settings.py <id> --size X Y Z` 核對需求。交付前用 `--measurements` 讀取預定方向 STEP 的回讀 JSON，整件印查整件，分件印依各列印件核對。超限時回報方向及差值，由使用者決定改擺、拆件或改尺寸。尺寸正常時簡短回報，材料提醒附原廠依據，卡扣手感待試印。
 - 核對切片專案與機器的差異後再採計 DFM。用 `--snapshot` 在 `work/` 產生設備紀錄，隨新版本保存。重印用 `--compare` 和當版紀錄比對。操作範例見 [設定與交付說明](docs/setup.md)。
+- 切片設定（機型、列印與耗材的設定檔）以 `python tools/slicer_presets.py show [<id>]` 查詢。第一次切片時從 Bambu Studio 目前的選擇記入 `config/workshop.local.json`，之後以工作室紀錄為準。Bambu Studio 的選擇與紀錄不同時說明差異，使用者確認後用 `remember` 更新；某種材料要用特定耗材設定檔時用 `set-filament`。單一模型的切片設定記在該模型 `model.json` 的 `slicer_overrides`，鍵名用 Bambu Studio 的設定名稱，例如 `{"sparse_infill_density": "30%"}`。
 - 每件作品的設計尺寸集中在 `model.json` 的 `parameters_mm`，欄位名稱描述其意義，例如 `lid_clearance_per_side`。數量、角度等另用明確標示單位的欄位。`model.json` 是本工作室約定：在 `@model` 函式內以腳本位置讀取，例如 `Path(__file__).resolve().parent.parent / "model.json"`，修改後重新建模並量測受影響的特徵。若要用預覽器直接編輯參數，先決定將相關尺寸移至腳本頂層的 `model.param`，每個尺寸只保留一處可編輯來源。
 - `brief.md` 記用途、配合物、實測依據、待量尺寸及驗收條件。把暫定值標示為假設；影響裝配且無從推定的尺寸先詢問。改一件模型的間隙，只更新該件設定。
 
@@ -64,5 +65,7 @@
 - 每版保存交付的 STEP、預覽圖及從 `templates/release.md` 起草的 `release.md`。同版保留 `source/` 快照，含 src、model.json 與重建用到的輸入，維持其相對路徑；記下建模工具版本、執行方式、實際採用的設備設定或未知欄位。使用者另外需要 STL 時從同一版幾何匯出；有配合的零件匯出 STL 或 3MF 時，依上游 `exports.md` 的 Mesh tolerance 指定 `--tolerance`。
 - Bambu Studio 儲存的切片專案放入對應版本的 `bambu/`，檔名帶機型和用途。追加新的切片設定時另取名稱，保留舊檔。
 - 交付前以 `cad run <工作室根目錄>/tools/measure_step.py <匯出的 STEP>` 回讀交付檔，比對外尺寸、關鍵配合尺寸與實體數量；它不量的特徵（曲面或斜面的壁厚等，輸出會列明）另寫檢查並註明方法。要列印的零件執行 `python tools/print_settings.py <id>` 印出的 `cad model dfm` 命令，它已依有效設定帶入參數、略過 null 欄位，多種耗材各一行；該模型已有 Bambu Studio 存的 3MF 時改用 `--printer <檔案>`。錯誤先修正，留下的警告與 `NOT CHECKED` 項目寫入 `release.md`。
-- 將量測值、dfm 結果及仍待確認的項目寫入 `release.md`。區分幾何檢查、Bambu Studio 切片、實物試印三個進度；依實際完成情形記錄。
+- 要列印的零件在交付前於模型資料夾執行 `python ../../tools/slice_report.py <id> <受驗檔>... --output work/<暫存目錄>/slice`。每個列印件一個檔案，座標軸為預定列印方向。它以 Bambu Studio 在背景切片並回讀：需不需要支撐、支撐約略用料、總用料、預估時間、切片器警告與實際採用的設定。該模型有 Bambu Studio 專案檔時用專案的設定，否則用工作室記的切片設定。使用者指定材料時先寫入該模型的 `print_overrides.filament` 再切；沒有指定時在回覆說明這次以哪種材料計算。建模中途使用者問到支撐、時間或用料時也可執行。
+- 切片結果寫入 `release.md`，`slice-report.json` 隨版保存。切出的 `_slice-check.gcode.3mf` 只供檢查，留在 `work/`；要列印的專案仍由使用者在 Bambu Studio 確認擺盤與支撐後另存。結束碼 3（未安裝 Bambu Studio 或無法決定設定）與 1（切片失敗或設定未套用）都照常交付，切片進度維持待確認並寫明原因，`untrusted` 的數字不採計。結果與 `brief.md` 不符時回報並附改法（改擺向、改形狀或接受支撐），由使用者決定。
+- 將量測值、dfm 結果、切片回讀及仍待確認的項目寫入 `release.md`。區分幾何檢查、Bambu Studio 切片、實物試印三個進度；依實際完成情形記錄。背景切片完成而使用者尚未在 Bambu Studio 確認時，切片進度寫「背景切片完成，畫面待確認」。
 - 試印後在 `print-log.md` 追加版本、零件、機型、噴嘴、材料、量測或手感、下一步。試印回饋引起的幾何變更用下一個交付版本。

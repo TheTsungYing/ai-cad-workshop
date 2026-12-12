@@ -72,7 +72,7 @@
 | 建模與預覽 | 零件與組裝件，在即時預覽器旋轉檢視 | 每個設計一個資料夾 `models/<id>/`，設計尺寸集中在 `model.json` |
 | 改造下載的模型 | 讀入 STEP 後修改；STL 只能讀出尺寸，不能直接修改 | 記下來源、作者、授權與原檔的 SHA256；修改前先量原件，交付時比對哪些變了、哪些沒變（`tools/compare_measurements.py`）；MakerWorld 的 3MF 專案可拆成各物件的 STL（`tools/unpack_3mf.py`），並帶入檔案內的作者與授權；只有網格時量測網格（`tools/measure_mesh.py`），並以 Blender 腳本修改（見[改造既有模型](docs/setup.md#改造既有模型)） |
 | 匯出與交付 | 匯出 STEP、STL、3MF、GLB | 正式交付放進 `releases/rNNN/`，附重建用的 `source/` 快照，舊版保留；從交付的 STEP 讀回量測（`tools/measure_step.py`） |
-| 可印性 | 可製造性檢查，涵蓋 3D 列印 | 記住你的印表機、噴嘴與材料（`tools/printers.py`），檢查時帶入這些設定，並核對成型尺寸（`tools/print_settings.py`） |
+| 可印性 | 可製造性檢查，涵蓋 3D 列印 | 記住你的印表機、噴嘴與材料（`tools/printers.py`），檢查時帶入這些設定，並核對成型尺寸（`tools/print_settings.py`）；交付前讓 Bambu Studio 在背景切片，讀回需不需要支撐、用料與預估時間（`tools/slice_report.py`，見[背景切片](docs/setup.md#背景切片)） |
 | 列印 | `print3d` 技能以 OrcaSlicer 切片，交給 Bambu Connect 或 Bambu Studio | 試印結果記在 `print-log.md`，作為下一版的修改依據 |
 
 text-to-cad 另有 Blender 擬真算圖、工程圖、應力檢查、電路板等功能，詳見它的[專案頁面](https://github.com/earthtojake/text-to-cad)。
@@ -155,6 +155,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
 | 量測 STL 網格、拆開 3MF 專案的工具 | `tools/measure_mesh.py`、`tools/unpack_3mf.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
+| 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |
