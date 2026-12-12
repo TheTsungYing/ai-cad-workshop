@@ -172,7 +172,9 @@ class Workshop(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
+        # The tool resolves the paths it reports. Resolve the temp folder too, so the expected
+        # paths match where it is a symlink (macOS) or a short name (Windows CI runners).
+        self.base = Path(tmp.name).resolve()
         self.root = self.base / "repo"
         self.config = self.root / "config"
         self.config.mkdir(parents=True)
@@ -656,7 +658,7 @@ class BambuStudioIntegrationTest(unittest.TestCase):
     def test_cube_and_upright_t(self):
         real = real_studio()
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             root = base / "repo"
             config = root / "config"
             config.mkdir(parents=True)

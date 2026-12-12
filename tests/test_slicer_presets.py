@@ -20,7 +20,7 @@ class SlicerPresetsTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        base = Path(tmp.name)
+        base = Path(tmp.name).resolve()
         self.root = base / "repo"
         self.config = self.root / "config"
         self.config.mkdir(parents=True)
