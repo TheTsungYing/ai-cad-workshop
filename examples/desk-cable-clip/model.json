@@ -18,5 +18,11 @@
   "counts": {
     "cable_seat_count": 3
   },
-  "print_overrides": {}
+  "print_overrides": {},
+  "print_requirements": {
+    "supports": "none",
+    "max_time_min": null,
+    "max_filament_g": null,
+    "orientation": "底面朝下，線槽開口朝上"
+  }
 }

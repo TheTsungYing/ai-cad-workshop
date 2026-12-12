@@ -306,6 +306,33 @@ STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執
 
 `failed`、`untrusted` 與 `skipped` 都不擋交付：照常交付模型，`release.md` 的切片進度維持待確認並寫明原因。
 
+#### 列印要求
+
+切片後，工具會對照該模型 `model.json` 的 `print_requirements`，說明符不符合：
+
+```json
+"print_requirements": {
+  "supports": "none",
+  "max_time_min": null,
+  "max_filament_g": null,
+  "orientation": "平面朝下，線槽開口朝上"
+}
+```
+
+| 欄位 | 值 | 判定 |
+| --- | --- | --- |
+| `supports` | `"none"` 不可用支撐、`"allowed"` 可以用、`null` 還沒問 | `"none"` 時，切片判定需要支撐就是不符合 |
+| `max_time_min` | 分鐘，或 `null` | 預估總時間超過就是不符合 |
+| `max_filament_g` | 克，或 `null` | 總用料超過就是不符合 |
+| `orientation` | 文字，或 `null` | 不判定，只供紀錄 |
+
+- 新功能件在需求確認時問「能不能接受支撐」並記入 `supports`。擺向由建模者提議，理由寫在 `brief.md` 的「列印方式」。時間與用料上限等使用者提到才填。
+- 沒有 `print_requirements`，或某一項是 `null`，那一項就不判定，只列數字。舊模型不必修改。
+- 允許支撐而且零件需要支撐時，時間與用料取開支撐那次切片；其他情況取照設定那次。
+- 切片完成但有任一項不符合時，結束碼是 4。這和 1、3 的處理不同：先回報哪一項不符與實測值，並提出改法（修改形狀、改擺向，或放寬要求），由使用者決定。放寬時更新 `print_requirements` 與 `brief.md` 再切一次。
+- 切片狀態不是 `ok` 時不判定，結束碼維持 1 或 3。
+- 「不需要支撐」是依切片器的判定與設定檔的門檻角度。懸空處的表面品質仍以試印為準。
+
 沒有專案檔時，列印板類型取該機型在 Bambu Studio 新專案的預設（A1 是 Textured PEI Plate），報告的「覆寫」會列出來。少了這一項，命令列會以 Cool Plate 切片，PETG 這類耗材會被拒絕。實際用別種列印板時，在 `slicer_overrides` 加 `curr_bed_type`。
 
 其他選項：`--tolerance` 指定 STEP 轉網格的公差（有配合的零件依上游 `exports.md` 的 Mesh tolerance），`--timeout` 是每次切片的秒數上限（預設 300），`--slicer` 指定 Bambu Studio 執行檔的位置，`--json` 輸出完整報告。
