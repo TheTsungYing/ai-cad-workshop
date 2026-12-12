@@ -443,14 +443,35 @@ Fillets/rounds: unchanged
 
 ### 只有網格時
 
+網格不能放進 text-to-cad 的模型，也不能轉成 STEP。3MF 先轉成 STL，再量測基線：
+
 ```powershell
 cad threemf export references/vendor/hook.3mf references/vendor/hook.stl
+python ../../tools/measure_mesh.py references/vendor/hook.stl --output-json work/baseline/mesh.json
 cad stl dfm references/vendor/hook.stl --process printing --technology fdm
 ```
 
-3MF 先轉成 STL。`cad stl dfm` 最後一行列出體積、殼數與最小壁厚，並說明網格無法判定的項目；保存它的輸出作為基線。3MF 也可直接用 `cad threemf dfm` 檢查。
+`measure_mesh.py` 的輸出類似：
 
-量測重建時，在腳本裡以 `stl.read` 讀出外尺寸與頂點座標作為重畫的依據：
+```text
+C:\...\models\cable-hook\references\vendor\hook.stl
+STL (binary), units mm; 1732 triangles, 866 vertices
+1 shell, watertight; size 60.000 x 22.000 x 12.000 mm; volume 12889.506 mm3
+Not measured on a mesh: hole diameters, gaps and wall thickness (see cad stl dfm for sampled walls)
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `tools/measure_mesh.py` | 外尺寸、體積、三角形數、殼數、是否封閉。只用 Python 標準函式庫，不需要 cad 服務。網格不封閉時不計算體積 |
+| `cad stl dfm` | 可印性。最後一行列出取樣得到的最小壁厚，並說明網格無法判定的項目；保存輸出作為基線 |
+
+- STL 不帶單位。尺寸明顯不合理時，用 `--units in`、`--units cm` 或 `--units m` 宣告檔案的單位，輸出一律換算成 mm。
+- 網格量不到孔徑、槽寬和壁厚。這些尺寸要在切片器或試印確認，並寫入 `release.md` 的待確認。
+- `measure_mesh.py` 存下的 JSON 可交給 `print_settings.py --measurements` 核對成型尺寸，也可交給 `compare_measurements.py` 比對。
+
+### 量測重建
+
+在腳本裡以 `stl.read` 讀出外尺寸與頂點座標，作為重畫的依據：
 
 ```python
 from cad import stl
@@ -459,6 +480,95 @@ mesh = stl.read(MODEL_DIR / "references/vendor/hook.stl")
 size = mesh.bounding_box().size   # mesh.vertices、mesh.triangles 可取得座標
 ```
 
-網格不能放進模型，也不能轉成 STEP。重畫件交付前要對照原網格的外尺寸，以及它與沿用件的接合尺寸。
+重畫件照一般流程交付 STEP。驗收時拿原網格的量測和重畫件的 STEP 回讀結果比對：
 
-網格編修在 Blender 進行，編修腳本存入 `src/`，交付的 STL 或 3MF 以 `cad stl dfm` 或 `cad threemf dfm` 檢查。`tools/measure_step.py` 不讀網格，所以孔徑、間隙這類尺寸要在切片器或試印確認，並寫入 `release.md` 的待確認。
+```powershell
+python ../../tools/compare_measurements.py work/baseline/mesh.json work/r001/measurements.json
+```
+
+有一份報告來自網格時，只比外尺寸、體積、殼數與是否有效，孔和壁不比。網格的體積含三角化誤差，和 STEP 會有些微差距。重畫件與沿用件的接合尺寸另外核對。
+
+### 網格編修
+
+在 Blender 以腳本修改網格，腳本存入 `src/`，尺寸從 `model.json` 讀取。`src/mesh_edit.py`，在網格上開一個安裝孔：
+
+```python
+import json
+import math
+import sys
+from pathlib import Path
+
+import bpy
+
+MODEL_DIR = Path(__file__).resolve().parents[1]
+SEGMENTS = 96
+
+
+def main():
+    source, output = (Path(a).resolve() for a in sys.argv[sys.argv.index("--") + 1:][:2])
+    p = json.loads((MODEL_DIR / "model.json").read_text(encoding="utf-8"))["parameters_mm"]
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.wm.stl_import(filepath=str(source))
+    part = bpy.context.selected_objects[0]
+    z = [v.co.z for v in part.data.vertices]
+
+    # The cutter is a polygon: sized so its flats touch the wanted circle, the hole is never undersize.
+    radius = p["mount_hole_diameter"] / 2 / math.cos(math.pi / SEGMENTS)
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=SEGMENTS, radius=radius, depth=max(z) - min(z) + 2,
+        location=(p["mount_hole_x"], p["mount_hole_y"], (min(z) + max(z)) / 2))
+    cutter = bpy.context.active_object
+
+    cut = part.modifiers.new("mount_hole", "BOOLEAN")
+    cut.operation = "DIFFERENCE"
+    cut.object = cutter
+    cut.solver = "EXACT"
+    bpy.context.view_layer.objects.active = part
+    bpy.ops.object.modifier_apply(modifier=cut.name)
+    bpy.data.objects.remove(cutter, do_unlink=True)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    part.select_set(True)
+    bpy.ops.wm.stl_export(filepath=str(output), export_selected_objects=True)
+    print("mesh_edit: wrote", output)
+
+
+main()
+```
+
+執行時 Blender 不開視窗。`blender` 通常不在 PATH，用 `python tools/check_setup.py` 顯示的完整路徑：
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --background --factory-startup --python-exit-code 1 --python src/mesh_edit.py -- references/vendor/hook.stl work/r001/cable-hook_r001.stl
+```
+
+macOS 與 Linux 的終端機去掉開頭的 `&`，路徑換成本機的 Blender，例如 `/Applications/Blender.app/Contents/MacOS/Blender`。
+
+- `--python-exit-code 1` 不可省略。少了它，腳本出錯時 Blender 仍以成功結束，容易把沒寫出檔案的執行當成成功。看到 `mesh_edit: wrote ...` 才算完成。
+- `--` 之後的參數交給腳本。輸出資料夾要先建立。
+- 圓孔的切刀是多邊形。範例把半徑除以 `cos(π/邊數)`，讓多邊形的邊貼著目標圓，孔不會小於目標直徑。
+- STL 的數值原樣進出 Blender，座標與單位不變。
+
+交付前量測、比對、檢查可印性：
+
+```powershell
+python ../../tools/measure_mesh.py work/r001/cable-hook_r001.stl --output-json work/r001/mesh.json
+python ../../tools/compare_measurements.py work/baseline/mesh.json work/r001/mesh.json
+cad stl dfm work/r001/cable-hook_r001.stl --process printing --technology fdm
+```
+
+在 60 × 22 × 12 mm 的網格上開 ⌀3.4 貫穿孔，比對的輸出類似：
+
+```text
+baseline: C:\...\references\vendor\hook.stl (mesh)
+current:  C:\...\work\r001\cable-hook_r001.stl (mesh)
+Solids: 1 (unchanged)
+Size: 60.000 x 22.000 x 12.000 mm (unchanged)
+Volume: 12889.506 mm3 -> 12780.517 mm3 (-108.989)
+Not compared:
+  each solid's own size and volume in a file with several solids
+  holes, slots, walls and fillets: the baseline and current reports are of a mesh, which holds none of them
+```
+
+改後的網格要仍然封閉、殼數不變、外尺寸不變，體積減少的量接近孔的體積（上例理論值 108.95 mm³）。`release.md` 的受驗檔案填交付的 STL，並列明孔徑等網格量不到的項目待切片或試印確認。

@@ -25,14 +25,16 @@
 
 - 使用者拿下載的模型要求修改時，先看原頁面有沒有 STEP 等實體格式。下載由使用者進行，或取得同意後進行。依來源格式與變更內容選一條路線，開工時說明路線與理由：
   - 實體修改：有 STEP。用 `cad step export` 轉成 XBF，以 `xbf.read` 讀入後加料或減料，之後照一般流程交付 STEP。
-  - 量測重建：只有網格，受影響的零件幾何單純。以 `stl.read` 與原頁面資料取得尺寸，把該零件重畫成參數化模型。重畫件要對照原網格的外尺寸，以及它與沿用件的接合尺寸。
-  - 網格編修：只有網格且無法重畫。在 Blender 以存入 `src/` 的腳本編修，交付 STL 或 3MF。開工前說明這條路線能量測的項目較少。
+  - 量測重建：只有網格，受影響的零件幾何單純。以 `stl.read` 與原頁面資料取得尺寸，把該零件重畫成參數化模型。重畫件要對照原網格的外尺寸與體積，以及它與沿用件的接合尺寸。
+  - 網格編修：只有網格且無法重畫。在 Blender 以存入 `src/` 的腳本編修，交付 STL 或 3MF。開工前說明這條路線量不到孔徑、槽寬與壁厚，這些要靠切片器與試印確認。
 - 新建改造模型用 `python tools/new_model.py <id> "中文名稱" --from <原檔>`，可重複 `--from`，並以 `--source-url`、`--source-title`、`--author`、`--license` 帶入已知的來源資料。它把原檔原樣複製到 `references/vendor/`，在 `model.json` 的 `upstream` 記下 SHA256 與取得日期，並在 `brief.md` 加入改造用的段落。模型已存在時手動放入原檔並補上 `upstream`。轉出的 XBF 放在原檔旁邊。
 - 補齊 `upstream` 的網址、標題、作者、授權、採用路線與每個原檔的單位，查不到的欄位標為待確認。授權條款只記錄並提醒，例如禁止改作或禁止商用，是否繼續由使用者決定。
 - 動工前先檢查原檔並回報：單位、外尺寸、零件或殼數、實體是否有效或網格是否封閉、原點與擺向。STL 不帶單位，尺寸不合理時先確認單位。
-- 修改前量測原件作為基線，存入 `work/baseline/`。STEP 用 `tools/measure_step.py --output-json`；網格以 `stl.read` 取外尺寸，並保存 `cad stl dfm` 的結果，3MF 用 `cad threemf dfm`。
+- 修改前量測原件作為基線，存入 `work/baseline/`。STEP 用 `tools/measure_step.py --output-json`。STL 用 `python tools/measure_mesh.py <STL> --output-json`，它回報外尺寸、體積、殼數與是否封閉；另保存 `cad stl dfm` 的結果。3MF 先以 `cad threemf export` 轉成 STL。
+- 網格編修的腳本以 `blender --background --factory-startup --python-exit-code 1 --python src/<腳本>.py -- <來源> <輸出>` 執行，從 `model.json` 讀取尺寸。少了 `--python-exit-code 1`，腳本出錯時 Blender 仍以成功結束。圓孔的切刀是多邊形，邊數要足夠，並把半徑除以 `cos(π/邊數)`，孔才不會小於目標直徑。
 - 在 `brief.md` 的「來源與授權」「原件基線」「保持不變的特徵」「這次的變更」寫下對應內容，手動加入原檔的模型自行增列這四節。`parameters_mm` 只放這次變更的尺寸，原件的尺寸屬於基線。
-- 驗收時以 `python tools/compare_measurements.py <基線 JSON> <本版 JSON>` 比對交付檔的回讀結果與基線：每一項差異都要對應「這次的變更」，「保持不變的特徵」不在差異之列。它只列出差異，是否符合預期依 `brief.md` 判斷。差異與來源寫入 `release.md`。網格編修的交付檔以 `cad stl dfm` 或 `cad threemf dfm` 檢查，並列明網格無法判定的項目。
+- 驗收時以 `python tools/compare_measurements.py <基線 JSON> <本版 JSON>` 比對交付檔的回讀結果與基線：每一項差異都要對應「這次的變更」，「保持不變的特徵」不在差異之列。它只列出差異，是否符合預期依 `brief.md` 判斷。差異與來源寫入 `release.md`。
+- 兩份量測有任一份來自網格時，比對只涵蓋外尺寸、體積、殼數與是否封閉。網格編修的交付檔另以 `measure_mesh.py` 確認仍然封閉、殼數不變，以 `cad stl dfm` 檢查可印性，並在 `release.md` 列明網格無法判定的項目。
 - `source/` 快照含原檔。使用者要對外分享該版時，提醒依原作授權處理。
 
 ## 多 agent 分工與獨立驗收

@@ -70,7 +70,7 @@
 | --- | --- | --- |
 | 需求 | 向 AI 描述零件，它寫成 build123d 腳本並建模 | 繁體中文規則；功能件先以需求訪談（`skills/grilling/`）問清用途與限制，整理成含驗收條件的 `brief.md` 讓你確認 |
 | 建模與預覽 | 零件與組裝件，在即時預覽器旋轉檢視 | 每個設計一個資料夾 `models/<id>/`，設計尺寸集中在 `model.json` |
-| 改造下載的模型 | 讀入 STEP 後修改；STL 只能讀出尺寸，不能直接修改 | 記下來源、作者、授權與原檔的 SHA256；修改前先量原件，交付時比對哪些變了、哪些沒變（`tools/compare_measurements.py`，見[改造既有模型](docs/setup.md#改造既有模型)） |
+| 改造下載的模型 | 讀入 STEP 後修改；STL 只能讀出尺寸，不能直接修改 | 記下來源、作者、授權與原檔的 SHA256；修改前先量原件，交付時比對哪些變了、哪些沒變（`tools/compare_measurements.py`）；只有 STL 時量測網格（`tools/measure_mesh.py`），並以 Blender 腳本修改（見[改造既有模型](docs/setup.md#改造既有模型)） |
 | 匯出與交付 | 匯出 STEP、STL、3MF、GLB | 正式交付放進 `releases/rNNN/`，附重建用的 `source/` 快照，舊版保留；從交付的 STEP 讀回量測（`tools/measure_step.py`） |
 | 可印性 | 可製造性檢查，涵蓋 3D 列印 | 記住你的印表機、噴嘴與材料（`tools/printers.py`），檢查時帶入這些設定，並核對成型尺寸（`tools/print_settings.py`） |
 | 列印 | `print3d` 技能以 OrcaSlicer 切片，交給 Bambu Connect 或 Bambu Studio | 試印結果記在 `print-log.md`，作為下一版的修改依據 |
@@ -119,7 +119,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 
 - **先訪談再建模**：功能件先問幾輪用途、取用方式、承重和驗收條件，寫成 `brief.md` 讓你確認。
 - **從交付檔讀回量測**：外尺寸、配合尺寸和實體數量從匯出的 STEP 讀回比對，不是只看程式裡的數字。
-- **改造下載的模型也留紀錄**：記下來源與授權，修改前先量原件，交付時確認只有你要求的地方變了。有 STEP 的模型可以直接修改；只有 STL 或 3MF 時，AI 會先說明能做到什麼程度。
+- **改造下載的模型也留紀錄**：記下來源與授權，修改前先量原件，交付時確認只有你要求的地方變了。有 STEP 的模型可以直接修改。只有 STL 或 3MF 時，AI 會重畫受影響的零件，或用 Blender 修改網格，並先說明哪些尺寸量不到、要靠切片和試印確認。
 - **FDM 可印性檢查**：依你的噴嘴、材料和成型尺寸檢查，警告和未檢查項目寫進紀錄。
 - **每版一個資料夾**：`releases/r001/`、`r002/`……保留 STEP、預覽圖、`release.md` 和重建用的原始程式快照，舊版不覆蓋。
 - **試印紀錄**：告訴 AI 哪裡太緊、哪裡太鬆，它記在 `print-log.md`，下一版依此修改。
@@ -153,6 +153,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 新模型的初始文件 | `templates/model/` |
 | 版本說明的範本 | `templates/release.md` |
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
+| 量測 STL 網格的工具 | `tools/measure_mesh.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
