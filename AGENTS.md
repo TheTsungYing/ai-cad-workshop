@@ -27,10 +27,13 @@
   - 實體修改：有 STEP。用 `cad step export` 轉成 XBF，以 `xbf.read` 讀入後加料或減料，之後照一般流程交付 STEP。
   - 量測重建：只有網格，受影響的零件幾何單純。以 `stl.read` 與原頁面資料取得尺寸，把該零件重畫成參數化模型。重畫件要對照原網格的外尺寸與體積，以及它與沿用件的接合尺寸。
   - 網格編修：只有網格且無法重畫。在 Blender 以存入 `src/` 的腳本編修，交付 STL 或 3MF。開工前說明這條路線量不到孔徑、槽寬與壁厚，這些要靠切片器與試印確認。
-- 新建改造模型用 `python tools/new_model.py <id> "中文名稱" --from <原檔>`，可重複 `--from`，並以 `--source-url`、`--source-title`、`--author`、`--license` 帶入已知的來源資料。它把原檔原樣複製到 `references/vendor/`，在 `model.json` 的 `upstream` 記下 SHA256 與取得日期，並在 `brief.md` 加入改造用的段落。模型已存在時手動放入原檔並補上 `upstream`。轉出的 XBF 放在原檔旁邊。
-- 補齊 `upstream` 的網址、標題、作者、授權、採用路線與每個原檔的單位，查不到的欄位標為待確認。授權條款只記錄並提醒，例如禁止改作或禁止商用，是否繼續由使用者決定。
+- 新建改造模型用 `python tools/new_model.py <id> "中文名稱" --from <原檔>`，可重複 `--from`，並以 `--source-url`、`--source-title`、`--author`、`--license` 帶入已知的來源資料。它把原檔原樣複製到 `references/vendor/`，在 `model.json` 的 `upstream` 記下 SHA256 與取得日期，並在 `brief.md` 加入改造用的段落。原檔是 3MF 時，它也會帶入檔案內的標題、作者與授權。模型已存在時手動放入原檔並補上 `upstream`。轉出的 XBF 放在原檔旁邊。
+- 補齊 `upstream` 的網址、標題、作者、授權、採用路線與每個原檔的單位，查不到的欄位標為待確認。MakerWorld 的 3MF 不含頁面網址，向使用者要。授權條款只記錄並提醒，例如禁止改作或禁止商用，是否繼續由使用者決定。
+- 原檔是 Bambu Studio 專案 3MF（MakerWorld 的主要格式）時，先用 `python tools/unpack_3mf.py <3MF>` 列出它含的物件、零件類型與盤面位置，再給輸出資料夾把各物件拆成 STL，放在 `references/vendor/<檔名>-parts/`。預設寫出物件自己的座標，要列印時的擺向用 `--frame plate`。含負零件的物件預設不寫出，先向使用者說明再決定。拆出的 STL 是衍生檔，`upstream.files` 記的仍是原 3MF。
+- 3MF 帶著作者的切片設定。用 `python tools/print_settings.py <id> --printer references/vendor/<檔>.3mf` 讀出作者設定的機型、噴嘴與可用範圍，與使用者的設備不同時說明差異。
 - 動工前先檢查原檔並回報：單位、外尺寸、零件或殼數、實體是否有效或網格是否封閉、原點與擺向。STL 不帶單位，尺寸不合理時先確認單位。
-- 修改前量測原件作為基線，存入 `work/baseline/`。STEP 用 `tools/measure_step.py --output-json`。STL 用 `python tools/measure_mesh.py <STL> --output-json`，它回報外尺寸、體積、殼數與是否封閉；另保存 `cad stl dfm` 的結果。3MF 先以 `cad threemf export` 轉成 STL。
+- 修改前量測原件作為基線，存入 `work/baseline/`。STEP 用 `tools/measure_step.py --output-json`。STL 用 `python tools/measure_mesh.py <STL> --output-json`，它回報外尺寸、體積、殼數與是否封閉；另保存 `cad stl dfm` 的結果。3MF 先以 `unpack_3mf.py` 拆成各物件的 STL。
+- 下載的網格常由好幾塊互相接觸的殼組成，原件本身也可能有破洞或可印性錯誤。`measure_mesh.py` 的 open edges 才是破洞，被兩個以上三角形共用的邊只是殼互相接觸。原件既有的問題記入基線並告知使用者，交付時和這次修改造成的差異分開列。
 - 網格編修的腳本以 `blender --background --factory-startup --python-exit-code 1 --python src/<腳本>.py -- <來源> <輸出>` 執行，從 `model.json` 讀取尺寸。少了 `--python-exit-code 1`，腳本出錯時 Blender 仍以成功結束。圓孔的切刀是多邊形，邊數要足夠，並把半徑除以 `cos(π/邊數)`，孔才不會小於目標直徑。
 - 在 `brief.md` 的「來源與授權」「原件基線」「保持不變的特徵」「這次的變更」寫下對應內容，手動加入原檔的模型自行增列這四節。`parameters_mm` 只放這次變更的尺寸，原件的尺寸屬於基線。
 - 驗收時以 `python tools/compare_measurements.py <基線 JSON> <本版 JSON>` 比對交付檔的回讀結果與基線：每一項差異都要對應「這次的變更」，「保持不變的特徵」不在差異之列。它只列出差異，是否符合預期依 `brief.md` 判斷。差異與來源寫入 `release.md`。

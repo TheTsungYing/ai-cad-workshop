@@ -441,14 +441,59 @@ Fillets/rounds: unchanged
 - 零件整體移動過位置時，所有特徵都會對不上。原件與改後的零件要在同一個座標下量測。
 - 加 `--json` 輸出 JSON。它只讀量測檔，不需要啟動 cad 服務。
 
-### 只有網格時
+### MakerWorld 的 3MF 專案
 
-網格不能放進 text-to-cad 的模型，也不能轉成 STEP。3MF 先轉成 STL，再量測基線：
+MakerWorld 的下載多半是 Bambu Studio 的專案 3MF：一個檔案有好幾個物件，排在盤面上，並帶著作者的切片設定。作者有時在頁面另附 STEP 或 STL，先看過再決定路線。頁面的網址不在檔案裡，建立模型時用 `--source-url` 帶入。
+
+`new_model.py --from` 讀到 3MF 時，會帶入檔案內的標題、作者與授權：
+
+```text
+Created models/cable-hook
+  references/vendor/hook.3mf  sha256 a3fb4ca7...
+  title from hook.3mf: Cable hook
+  author from hook.3mf: some_designer
+  license from hook.3mf: Standard Digital File License
+  design_model_id from hook.3mf: US0123456789abcd
+```
+
+先列出檔案的內容，再把各物件拆成 STL：
 
 ```powershell
-cad threemf export references/vendor/hook.3mf references/vendor/hook.stl
-python ../../tools/measure_mesh.py references/vendor/hook.stl --output-json work/baseline/mesh.json
-cad stl dfm references/vendor/hook.stl --process printing --technology fdm
+python ../../tools/unpack_3mf.py references/vendor/hook.3mf
+python ../../tools/unpack_3mf.py references/vendor/hook.3mf references/vendor/hook-parts
+```
+
+列出的內容類似：
+
+```text
+Cable hook by some_designer; license Standard Digital File License; written by BambuStudio-01.10.01.50
+3 objects, coordinates of each object's own frame (mm)
+  0: hook_body.stl, plate 1, 57240 triangles, size 113.000 x 41.923 x 14.645, on the plate at (129.544, 175.618, 7.323)
+  1: hook_arm.stl, plate 1, 64141 triangles, size 19.000 x 35.925 x 60.000, on the plate at (161.638, 99.209, 9.500), rotated on the plate
+  2: hook_clip.stl, plate 1, 23480 triangles, size 26.135 x 15.552 x 52.797, on the plate at (92.378, 101.333, 26.399)
+```
+
+- 給了輸出資料夾才會寫檔，每個物件一個 STL，檔名取物件名稱。已存在的檔案不會被覆寫。
+- 預設寫出物件自己的座標，也就是作者建模時的擺向。加 `--frame plate` 改成盤面上的位置與擺向；上例第 1 件在盤面上被轉過，兩種座標的尺寸順序不同。
+- 修改器和支撐用的零件不是幾何，不會寫出。物件含負零件（用來挖除的形狀）時預設不寫出並說明原因，因為只寫出一般零件會和作者的形狀不同；確定要寫出時加 `--ignore-negative-parts`。
+- 拆出的 STL 是衍生檔。`model.json` 的 `upstream.files` 記的仍是原 3MF。
+- 它只用 Python 標準函式庫，不需要 cad 服務。加 `--json` 輸出 JSON。
+
+讀出作者的切片設定，和自己的設備比對：
+
+```powershell
+python ../../tools/print_settings.py cable-hook --printer references/vendor/hook.3mf
+```
+
+機型或可用範圍不同時會列出提醒，例如 `模型指定 Bambu Lab A1，切片專案選了 Bambu Lab P1S`。
+
+### 只有網格時
+
+網格不能放進 text-to-cad 的模型，也不能轉成 STEP。3MF 先用上一節的 `unpack_3mf.py` 拆成各物件的 STL，再對要改的那一件量測基線：
+
+```powershell
+python ../../tools/measure_mesh.py references/vendor/hook-parts/hook_clip.stl --output-json work/baseline/mesh.json
+cad stl dfm references/vendor/hook-parts/hook_clip.stl --process printing --technology fdm
 ```
 
 `measure_mesh.py` 的輸出類似：
@@ -465,6 +510,8 @@ Not measured on a mesh: hole diameters, gaps and wall thickness (see cad stl dfm
 | `tools/measure_mesh.py` | 外尺寸、體積、三角形數、殼數、是否封閉。只用 Python 標準函式庫，不需要 cad 服務。網格不封閉時不計算體積 |
 | `cad stl dfm` | 可印性。最後一行列出取樣得到的最小壁厚，並說明網格無法判定的項目；保存輸出作為基線 |
 
+- 下載的零件常由好幾塊互相接觸的網格組成，輸出會寫成 `5 shells, watertight, 14 edges shared by more than two triangles (bodies that touch)`。這不是破洞，切片器能處理，體積照算。`NOT watertight (N open edges)` 才是破洞，這時不計算體積。
+- 原件本身可能就有破洞，`cad stl dfm` 也可能對原件回報錯誤。把這些記入基線並告訴使用者，交付時和這次修改造成的差異分開列。
 - STL 不帶單位。尺寸明顯不合理時，用 `--units in`、`--units cm` 或 `--units m` 宣告檔案的單位，輸出一律換算成 mm。
 - 網格量不到孔徑、槽寬和壁厚。這些尺寸要在切片器或試印確認，並寫入 `release.md` 的待確認。
 - `measure_mesh.py` 存下的 JSON 可交給 `print_settings.py --measurements` 核對成型尺寸，也可交給 `compare_measurements.py` 比對。
