@@ -3,7 +3,15 @@
   "printers": {
     "家用": {
       "model": "bambu-a1",
-      "print_defaults": {"filament": ["PLA", "PETG"]}
+      "print_defaults": {"filament": ["PLA", "PETG"]},
+      "slicer_presets": {
+        "app": "Bambu Studio",
+        "machine": "Bambu Lab A1 0.4 nozzle",
+        "process": "0.20mm Standard @BBL A1",
+        "filaments": {"PLA": "Generic PLA @BBL A1"},
+        "source": "BambuStudio.conf",
+        "read_on": "2026-12-12"
+      }
     }
   }
 }
