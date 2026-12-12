@@ -291,17 +291,30 @@ H2D 的切片專案可能記錄整個平台的寬度。設備與專案都選 H2D
 | 只有 STL 或 3MF，受影響的零件幾何單純 | 量測重建：量出尺寸後重畫該零件 | 重畫件交 STEP |
 | 只有 STL 或 3MF，造型無法重畫 | 網格編修：在 Blender 修改網格 | STL 或 3MF |
 
-原頁面常另附 STEP，先找過再決定。以下以下載的 `hook.step` 為例，模型已用 `python tools/new_model.py cable-hook "理線掛勾"` 建立，命令從 `models/cable-hook/` 執行，並假設 `work/baseline/` 與 `work/r001/` 已建立。
+原頁面常另附 STEP，先找過再決定。以下以下載的 `hook.step` 為例。
 
-### 放入原檔並記錄來源
+### 建立模型並記錄來源
 
-把原檔原樣複製到 `references/vendor/`，算出 SHA256：
+從工作室根目錄執行，`--from` 指向下載的檔案：
 
 ```powershell
-python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" references/vendor/hook.step
+python tools/new_model.py cable-hook "理線掛勾" --from C:\Downloads\hook.step --source-url "https://..." --source-title "原作標題" --author "原作者" --license "CC BY 4.0"
 ```
 
-在 `model.json` 加上 `upstream`。`parameters_mm` 只放這次變更的尺寸：
+成功時顯示建立的資料夾，以及每個原檔的位置與 SHA256：
+
+```text
+Created models/cable-hook
+  references/vendor/hook.step  sha256 261cea0801308fcac1fc1b446cd5a36854c9c4cd30112bc9052d0bec901e987a
+```
+
+- 原檔原樣複製到 `references/vendor/`。支援 `.step`、`.stp`、`.stl`、`.3mf`，有多個檔案時重複 `--from`。
+- `model.json` 多出 `upstream`，記下來源、取得日期與每個原檔的 SHA256。`--source-url`、`--source-title`、`--author`、`--license` 都可省略，省略的欄位留空，之後補上或填「待確認」。
+- `brief.md` 多出「來源與授權」「原件基線」「保持不變的特徵」「這次的變更」四節。
+- 原檔全是 STEP 時 `route` 預填 `solid-edit`（實體修改）；含網格時留空，決定路線後填 `rebuild`（量測重建）或 `mesh-edit`（網格編修）。
+- `units` 留空，檢查原檔確認單位後填入。
+
+之後的命令從 `models/cable-hook/` 執行，並假設 `work/baseline/` 與 `work/r001/` 已建立。在 `model.json` 的 `parameters_mm` 填入這次變更的尺寸，補齊 `upstream`：
 
 ```json
 {
@@ -326,7 +339,11 @@ python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()
 }
 ```
 
-`route` 填 `solid-edit`（實體修改）、`rebuild`（量測重建）或 `mesh-edit`（網格編修）。查不到的欄位填「待確認」。
+模型已經存在、事後才加入原檔時，手動把檔案複製到 `references/vendor/`，照上面的格式在 `model.json` 加上 `upstream`，SHA256 用這個命令算：
+
+```powershell
+python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" references/vendor/hook.step
+```
 
 ### 檢查原檔並量測基線
 
@@ -393,7 +410,36 @@ cad run ../../tools/measure_step.py work/r001/cable-hook_r001.step --output-json
 
 STEP 與帶 `--tolerance` 的網格要分兩次匯出；同一個命令裡有 STEP 又有 `--tolerance` 會被拒絕。
 
-把 `work/r001/measurements.json` 與基線逐項對照。這個例子應該只多出一個 ⌀3.4 的孔，體積減少的量等於孔的體積，外尺寸、其他孔槽與壁厚不變。對照結果填入 `release.md` 的「與原件基線的差異」。
+### 與基線比對
+
+```powershell
+python ../../tools/compare_measurements.py work/baseline/measurements.json work/r001/measurements.json
+```
+
+在一個 60 × 22 × 12 mm 的零件上開 ⌀3.4 貫穿孔，輸出類似：
+
+```text
+Solids: 1 (unchanged)
+Size: 60.000 x 22.000 x 12.000 mm (unchanged)
+Volume: 12994.839 mm3 -> 12885.889 mm3 (-108.950)
+Min wall between parallel planes: 10.000 (unchanged)
+Cylindrical features: 3 unchanged, 0 changed, 0 removed, 1 added
+  added    hole ⌀3.400 along Z, length 12.000, 360 deg at (9.000, 0.000, 6.000)
+Gaps: 3 unchanged, 0 changed, 0 removed, 0 added
+Walls: 6 unchanged, 1 changed, 2 removed, 0 added
+  changed  12.000 across Z, area 209.000 at (9.000, 0.000, 6.000)
+           area 209.000 -> 199.921 (-9.079)
+  removed  14.000 across X, area 65.696 at (9.000, 0.000, 9.007)
+  removed  22.000 across Y, area 448.220 at (0.000, 0.000, 5.167)
+  note: a wall listed as removed may only have been cut through: ...
+Fillets/rounds: unchanged
+```
+
+- 留在原位的特徵會和原件的同一個特徵配對。孔徑加大、槽加寬列為 `changed` 並寫出前後數值；位置移動超過 `--tolerance`（預設 0.01 mm）的特徵列為一筆 `removed` 加一筆 `added`。
+- 壁厚只計算兩平面之間全程實心的區域。新開的孔穿過一道壁時，那道壁會列為 `removed`，上例的兩筆就是被新孔穿過的壁。
+- 這支工具只列出差異，不判斷對錯，有差異時結束碼仍是 0。對照 `brief.md`：每一項差異都要是「這次的變更」造成的，「保持不變的特徵」不能出現在差異裡。結果填入 `release.md` 的「與原件基線的差異」。
+- 零件整體移動過位置時，所有特徵都會對不上。原件與改後的零件要在同一個座標下量測。
+- 加 `--json` 輸出 JSON。它只讀量測檔，不需要啟動 cad 服務。
 
 ### 只有網格時
 

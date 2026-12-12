@@ -27,11 +27,12 @@
   - 實體修改：有 STEP。用 `cad step export` 轉成 XBF，以 `xbf.read` 讀入後加料或減料，之後照一般流程交付 STEP。
   - 量測重建：只有網格，受影響的零件幾何單純。以 `stl.read` 與原頁面資料取得尺寸，把該零件重畫成參數化模型。重畫件要對照原網格的外尺寸，以及它與沿用件的接合尺寸。
   - 網格編修：只有網格且無法重畫。在 Blender 以存入 `src/` 的腳本編修，交付 STL 或 3MF。開工前說明這條路線能量測的項目較少。
-- 原檔原樣放入 `references/vendor/`，轉出的 XBF 放在旁邊。在 `model.json` 的 `upstream` 記下網址、標題、作者、授權、取得日期、採用路線，以及每個原檔的路徑、SHA256 與單位，查不到的欄位標為待確認。授權條款只記錄並提醒，例如禁止改作或禁止商用，是否繼續由使用者決定。
+- 新建改造模型用 `python tools/new_model.py <id> "中文名稱" --from <原檔>`，可重複 `--from`，並以 `--source-url`、`--source-title`、`--author`、`--license` 帶入已知的來源資料。它把原檔原樣複製到 `references/vendor/`，在 `model.json` 的 `upstream` 記下 SHA256 與取得日期，並在 `brief.md` 加入改造用的段落。模型已存在時手動放入原檔並補上 `upstream`。轉出的 XBF 放在原檔旁邊。
+- 補齊 `upstream` 的網址、標題、作者、授權、採用路線與每個原檔的單位，查不到的欄位標為待確認。授權條款只記錄並提醒，例如禁止改作或禁止商用，是否繼續由使用者決定。
 - 動工前先檢查原檔並回報：單位、外尺寸、零件或殼數、實體是否有效或網格是否封閉、原點與擺向。STL 不帶單位，尺寸不合理時先確認單位。
 - 修改前量測原件作為基線，存入 `work/baseline/`。STEP 用 `tools/measure_step.py --output-json`；網格以 `stl.read` 取外尺寸，並保存 `cad stl dfm` 的結果，3MF 用 `cad threemf dfm`。
-- `brief.md` 增列「來源與授權」「原件基線」「保持不變的特徵」「這次的變更」。`parameters_mm` 只放這次變更的尺寸，原件的尺寸屬於基線。
-- 驗收時把交付檔的回讀結果與基線逐項比對：變更項目符合目標，其餘特徵與基線一致。差異與來源寫入 `release.md`。網格編修的交付檔以 `cad stl dfm` 或 `cad threemf dfm` 檢查，並列明網格無法判定的項目。
+- 在 `brief.md` 的「來源與授權」「原件基線」「保持不變的特徵」「這次的變更」寫下對應內容，手動加入原檔的模型自行增列這四節。`parameters_mm` 只放這次變更的尺寸，原件的尺寸屬於基線。
+- 驗收時以 `python tools/compare_measurements.py <基線 JSON> <本版 JSON>` 比對交付檔的回讀結果與基線：每一項差異都要對應「這次的變更」，「保持不變的特徵」不在差異之列。它只列出差異，是否符合預期依 `brief.md` 判斷。差異與來源寫入 `release.md`。網格編修的交付檔以 `cad stl dfm` 或 `cad threemf dfm` 檢查，並列明網格無法判定的項目。
 - `source/` 快照含原檔。使用者要對外分享該版時，提醒依原作授權處理。
 
 ## 多 agent 分工與獨立驗收
