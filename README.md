@@ -120,6 +120,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 - **先訪談再建模**：功能件先問幾輪用途、取用方式、承重和驗收條件，寫成 `brief.md` 讓你確認。
 - **從交付檔讀回量測**：外尺寸、配合尺寸和實體數量從匯出的 STEP 讀回比對，不是只看程式裡的數字。
 - **交付前實際切片**：有安裝 Bambu Studio 時，在背景切一次，讀回需不需要支撐、用料與預估時間。開工時說好「不可用支撐」的零件，切出來需要支撐就會告訴你，並提出改法讓你選。
+- **擺法有數字可比**：新的功能件會把幾種擺法各切一次，列出支撐、用料與時間的差別並給建議，由你選（`tools/compare_orientations.py`，見[擺向比較](docs/setup.md#擺向比較)）。
 - **改造下載的模型也留紀錄**：記下來源與授權，修改前先量原件，交付時確認只有你要求的地方變了。有 STEP 的模型可以直接修改。只有 STL 或 3MF 時（例如 MakerWorld 的下載），AI 會重畫受影響的零件，或用 Blender 修改網格，並先說明哪些尺寸量不到、要靠切片和試印確認。
 - **FDM 可印性檢查**：依你的噴嘴、材料和成型尺寸檢查，警告和未檢查項目寫進紀錄。
 - **每版一個資料夾**：`releases/r001/`、`r002/`……保留 STEP、預覽圖、`release.md` 和重建用的原始程式快照，舊版不覆蓋。
@@ -157,6 +158,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 量測 STL 網格、拆開 3MF 專案的工具 | `tools/measure_mesh.py`、`tools/unpack_3mf.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
 | 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
+| 比較幾種列印擺法的工具 | `tools/compare_orientations.py` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |

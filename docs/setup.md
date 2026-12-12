@@ -356,6 +356,26 @@ python tools/slicer_presets.py set-filament PETG "Generic PETG @BBL A1"
 
 用工作室紀錄或原廠預設切出來的數字，在使用者沒有另外調整設定時才會和 Bambu Studio 畫面上一致。命令列的行為依 Bambu Studio 版本而異，這個流程在 2.9.1 驗證過。
 
+### 擺向比較
+
+同一個零件換個擺法，支撐、時間與用料可以差很多。這支工具把零件轉成幾種候選擺法，各自在背景切片，列成一張表並給建議。在模型資料夾執行，一次比一個列印件：
+
+```powershell
+python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-clip_r001.step --output work/r001/orientations
+python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-clip_r001.step --output work/r001/orientations --count 6
+```
+
+- 候選來自 `cad step dfm --candidates`，它依幾何估算把可能的擺法排名。工具一定包含目前的擺法，再依名次補到 `--count` 種（預設 4）。放不進成型範圍的，以及和已選的擺法只是鏡像關係的會略過。需要 cad 服務在執行中。
+- 每種擺法都實際切片，設定、材料與列印要求的判定和[背景切片](#背景切片)相同。表格裡的支撐、用料與時間是切片的數字；「幾何名次」是 cad 的估算，兩者可能不一致，以切片為準。
+- 排序：不符列印要求的排最後；其餘不需要支撐的優先，再比支撐用料，再比時間。
+- 建議：最好的擺法不是目前的那一種時，只有在可以免除支撐、時間少 10% 以上，或目前的擺法不符列印要求時才建議換。差距更小就建議維持，因為換擺法要改模型並重新量測。
+- 強度（層紋方向）和外觀（哪一面朝上、支撐痕跡）工具量不到，由建模者另外說明，最後由使用者選。
+- 選定不同的擺法後，在模型腳本以表格裡的 `bd.Rot(...)` 轉向並重新匯出，再照一般流程量測與切片。
+- 結束碼：完成比較是 0；取不到候選、轉檔失敗或每一種都切片失敗是 1；找不到 Bambu Studio 或無法決定切片設定是 3，這時只列出 cad 的幾何排名。
+- 輸出資料夾內有 `orientation-report.json`（該版有做比較時隨版保存）、`meshes/`（各擺法的網格）與 `slices/`（切片的輸出）。
+
+候選只有 cad 列出的那些，任意角度的斜放不會被比較。同樣不需要支撐的兩種擺法，表面品質可能不同，仍以試印為準。
+
 ### 交付
 
 1. 匯出和核對都在 `work/` 下的暫存目錄進行（上例為 `work/r001/`）。
@@ -365,6 +385,7 @@ python tools/slicer_presets.py set-filament PETG "Generic PETG @BBL A1"
    - `releases/r001/desk-cable-clip_r001.png`
    - `releases/r001/release.md` 與本版 `print-settings.json`，說明由 `templates/release.md` 開始填寫
    - `releases/r001/slice-report.json`（有背景切片時）。`_slice-check.gcode.3mf` 留在 `work/`
+   - `releases/r001/orientation-report.json`（本版有做擺向比較時）
    - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
 3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
 
