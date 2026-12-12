@@ -642,6 +642,166 @@ class FakeSliceTest(Workshop):
         self.assertEqual(json.loads(out)["status"], "ok")
 
 
+class RequirementsTest(Workshop):
+    """print_requirements judged against the fake slicer's figures.
+
+    The fake reports 900 s and 0.30 g for the configured run and, for support_ parts, 1020 s and
+    0.45 g for the run with supports on.
+    """
+
+    def entries(self, part):
+        return {e["key"]: e for e in part["requirements"]}
+
+    def test_requirements_met_is_unknown_when_a_part_was_not_checked(self):
+        def part(*results):
+            return {"requirements": [{"result": r} for r in results]}
+
+        self.assertIs(sr.requirements_met([part("pass", "not_set")]), True)
+        self.assertIs(sr.requirements_met([part("pass"), part("fail")]), False)
+        self.assertIsNone(sr.requirements_met([part("pass"), part("not_checked")]))
+        self.assertIsNone(sr.requirements_met([part("not_set")]))
+        self.assertIs(sr.requirements_met([part("not_checked"), part("fail")]), False)
+
+    def test_supports_none_without_support_passes(self):
+        self.model(print_requirements={"supports": "none", "orientation": "平面朝下"})
+        code, out, _ = self.cli("part", self.stl("ok_cube.stl"), "--output", self.out)
+        self.assertEqual(code, 0)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(saved["exit_code"], 0)
+        self.assertIs(saved["requirements_met"], True)
+        self.assertEqual(saved["print_requirements"], {"supports": "none", "orientation": "平面朝下"})
+        part = saved["parts"][0]
+        self.assertEqual([e["key"] for e in part["requirements"]], ["supports", "max_time_min", "max_filament_g"])
+        supports = self.entries(part)["supports"]
+        self.assertEqual((supports["required"], supports["measured"], supports["result"]), ("none", False, "pass"))
+        self.assertEqual(self.entries(part)["max_time_min"]["result"], "not_set")
+        self.assertEqual(part["orientation"], "平面朝下")
+        self.assertIn("列印要求", out)
+        self.assertIn("不可 → 實測不需要支撐", out)
+        self.assertIn("符合", out)
+        self.assertIn("用料上限      未設定", out)
+        self.assertNotIn("設計不符合列印要求", out)
+
+    def test_supports_none_with_support_fails_with_exit_4(self):
+        self.model(print_requirements={"supports": "none"})
+        code, out, _ = self.cli("part", self.stl("support_t.stl"), "--output", self.out)
+        self.assertEqual(code, 4)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved["exit_code"], saved["requirements_met"]), ("ok", 4, False))
+        supports = self.entries(saved["parts"][0])["supports"]
+        self.assertEqual((supports["measured"], supports["result"]), (True, "fail"))
+        self.assertIn("約 0.15 g", supports["detail"])
+        self.assertIn("實測需要支撐（約 0.15 g）", out)
+        self.assertIn("不符合", out)
+        self.assertIn("設計不符合列印要求", out)
+
+    def test_supports_allowed_takes_figures_from_supported_run(self):
+        self.model(print_requirements={"supports": "allowed", "max_time_min": 16, "max_filament_g": 0.45})
+        doc = self.report(self.stl("support_t.stl"))
+        entries = self.entries(doc["parts"][0])
+        self.assertEqual((entries["supports"]["required"], entries["supports"]["result"]), ("allowed", "not_set"))
+        self.assertIs(entries["supports"]["measured"], True)
+        time = entries["max_time_min"]
+        self.assertEqual((time["run"], time["measured"], time["result"]), ("supported", 17, "fail"))
+        grams = entries["max_filament_g"]
+        self.assertEqual((grams["run"], grams["measured"], grams["result"]), ("supported", 0.45, "pass"))
+        self.assertEqual(doc["exit_code"], 4)
+        # Unset supports behave like allowed: the part would be printed with supports.
+        self.model(print_requirements={"supports": None, "max_time_min": 17})
+        doc = self.report(self.stl("support_t.stl"))
+        time = self.entries(doc["parts"][0])["max_time_min"]
+        self.assertEqual((time["run"], time["result"]), ("supported", "pass"))
+        self.assertEqual(self.entries(doc["parts"][0])["supports"]["result"], "not_set")
+        # Supports not allowed: the part is judged as configured.
+        self.model(print_requirements={"supports": "none", "max_time_min": 15})
+        doc = self.report(self.stl("support_t.stl"))
+        time = self.entries(doc["parts"][0])["max_time_min"]
+        self.assertEqual((time["run"], time["result"]), ("configured", "pass"))
+
+    def test_time_and_filament_limits(self):
+        cases = [({"max_time_min": 15}, "max_time_min", "pass", 0),  # exactly 900 s
+                 ({"max_time_min": 14.9}, "max_time_min", "fail", 4),
+                 ({"max_time_min": 30}, "max_time_min", "pass", 0),
+                 ({"max_filament_g": 0.3}, "max_filament_g", "pass", 0),  # exactly 0.30 g
+                 ({"max_filament_g": 0.29}, "max_filament_g", "fail", 4),
+                 ({"max_filament_g": 5}, "max_filament_g", "pass", 0)]
+        for values, key, result, code in cases:
+            with self.subTest(values):
+                self.model(print_requirements=values)
+                doc = self.report(self.stl("ok_x.stl"))
+                entry = self.entries(doc["parts"][0])[key]
+                self.assertEqual((entry["result"], entry["run"]), (result, "configured"))
+                self.assertEqual(doc["exit_code"], code)
+                self.assertIs(doc["requirements_met"], result == "pass")
+        self.model(print_requirements={"max_time_min": 15})
+        code, out, _ = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertIn("15 分 → 實測 15 分 0 秒", out)
+
+    def test_nothing_to_judge(self):
+        doc = self.report(self.stl("support_t.stl"))
+        self.assertIsNone(doc["print_requirements"])
+        self.assertIsNone(doc["requirements_met"])
+        self.assertEqual(doc["exit_code"], 0)
+        self.assertEqual({e["result"] for e in doc["parts"][0]["requirements"]}, {"not_set"})
+        code, out, _ = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 0)
+        self.assertIn("列印要求：未設定，只列數字。", out)
+        self.assertNotIn("    列印要求\n", out)
+        self.model(print_requirements={"supports": None})
+        doc = self.report(self.stl("support_t.stl"))
+        self.assertIsNone(doc["requirements_met"])
+        self.assertEqual(doc["exit_code"], 0)
+
+    def test_unsliced_parts_are_not_checked(self):
+        self.model(print_requirements={"supports": "none", "max_time_min": 1, "max_filament_g": 0.01})
+        for name, status, code in (("error_x.stl", "failed", 1), ("wrong_x.stl", "untrusted", 1)):
+            with self.subTest(status):
+                doc = self.report(self.stl(name))
+                self.assertEqual((doc["status"], doc["exit_code"]), (status, code))
+                self.assertEqual({e["result"] for e in doc["parts"][0]["requirements"]}, {"not_checked"})
+                self.assertIsNone(doc["requirements_met"])
+        code, out, _ = self.cli("part", self.stl("ok_x.stl"), "--output", self.out, command=None)
+        self.assertEqual(code, 3)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual({e["result"] for e in saved["parts"][0]["requirements"]}, {"not_checked"})
+        self.assertIn("未判定", out)
+        # A failing part among failed ones keeps the failed exit code.
+        doc = self.report(self.stl("ok_a.stl"), self.stl("error_b.stl"))
+        self.assertIs(doc["requirements_met"], False)
+        self.assertEqual(doc["exit_code"], 1)
+
+    def test_unknown_need_for_support_is_not_checked(self):
+        part = {"status": "ok", "summary": {"needs_support": None, "support_g": None, "support_note": "M82",
+                                             "support_run": "supported", "time_s": 60, "total_g": 1,
+                                             "supported_time_s": None, "supported_total_g": None}}
+        entries = {e["key"]: e for e in sr.judge(part, {"supports": "none", "max_time_min": 2})}
+        self.assertEqual(entries["supports"]["result"], "not_checked")
+        self.assertEqual(entries["max_time_min"]["result"], "pass")
+
+    def test_one_failing_part_of_several_exits_4(self):
+        self.model(print_requirements={"supports": "none"})
+        code, out, _ = self.cli("part", self.stl("ok_a.stl"), self.stl("support_b.stl"), "--output", self.out)
+        self.assertEqual(code, 4)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual([self.entries(p)["supports"]["result"] for p in saved["parts"]], ["pass", "fail"])
+        self.assertEqual(out.count("設計不符合列印要求"), 1)
+
+    def test_invalid_requirements_name_the_file(self):
+        bad = [{"support": "none"}, {"supports": "no"}, {"supports": False}, {"max_time_min": 0},
+               {"max_time_min": "30"}, {"max_filament_g": -1}, {"max_filament_g": True},
+               {"orientation": 3}, ["supports"]]
+        for value in bad:
+            with self.subTest(value):
+                self.model(print_requirements=value)
+                with self.assertRaisesRegex(sr.SettingsError, "models/part/model.json.*print_requirements"):
+                    self.report(self.stl("ok_x.stl"))
+        self.model(print_requirements={"max_time_min": "30"})
+        code, _, err = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("slice_report: models/part/model.json"), err)
+        self.assertIn("max_time_min", err)
+
+
 def real_studio():
     dirs = sp.studio_dirs()
     if not dirs["executable"] or not dirs["install"]:
@@ -692,6 +852,14 @@ class BambuStudioIntegrationTest(unittest.TestCase):
             self.assertEqual(cube["status"], "ok", cube["reason"])
             read = {r["key"]: r["value"] for r in cube["settings_read_back"]}
             self.assertEqual(read["filament_type"], "PETG")
+            # No supports allowed: the cube meets it, the T does not.
+            model.write_text(json.dumps({"name": "part", "parameters_mm": {}, "print_overrides": {},
+                                         "print_requirements": {"supports": "none"}}), encoding="utf-8")
+            doc = sr.report("part", ["cube.stl"], "req-cube", root=root, cwd=base, dirs=dirs)
+            self.assertEqual((doc["status"], doc["exit_code"], doc["requirements_met"]), ("ok", 0, True))
+            doc = sr.report("part", ["t.stl"], "req-t", root=root, cwd=base, dirs=dirs)
+            self.assertEqual((doc["status"], doc["exit_code"], doc["requirements_met"]), ("ok", 4, False))
+            self.assertEqual(doc["parts"][0]["requirements"][0]["result"], "fail")
 
 
 class MeshFixtureTest(unittest.TestCase):

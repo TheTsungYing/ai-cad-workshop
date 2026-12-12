@@ -9,8 +9,10 @@ Run from the model folder, one file per printed part, axes in the intended print
 STEP files are converted with `cad step export` (the cad server must be running); STL and 3MF are
 sliced as they are. The settings come from the model's saved Bambu Studio project when there is one,
 otherwise from slicer_presets.py. When the settings have supports off, a second slice with supports on
-answers whether the part needs them. The tool only reports numbers: it writes slice-report.json and
-prints a summary. Exit codes: 0 ok, 1 failed or untrusted, 3 skipped (nothing was checked).
+answers whether the part needs them. When model.json has print_requirements (supports, max_time_min,
+max_filament_g, orientation), each sliced part is judged against them; otherwise only numbers are
+reported. It writes slice-report.json and prints a summary. Exit codes: 0 ok, 1 failed or untrusted,
+3 skipped (nothing was checked), 4 sliced but the print requirements are not met.
 """
 
 import argparse
@@ -23,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
@@ -41,6 +44,12 @@ DEFAULT_TIMEOUT = 300
 REPORT_NAME = "slice-report.json"
 SEVERITY = {"ok": 0, "skipped": 1, "untrusted": 2, "failed": 3}
 EXIT_CODES = {"ok": 0, "failed": 1, "untrusted": 1, "skipped": 3}
+REQUIREMENTS_NOT_MET = 4
+REQUIREMENT_KEYS = ("supports", "max_time_min", "max_filament_g", "orientation")
+SUPPORT_CHOICES = ("none", "allowed")
+REQUIREMENT_LABELS = {"supports": "支撐", "max_time_min": "時間上限", "max_filament_g": "用料上限"}
+RESULT_TEXT = {"pass": "符合", "fail": "不符合", "not_checked": "未判定"}
+RUN_TEXT = {"configured": "照設定那次", "supported": "開支撐那次"}
 SUPPORT_THRESHOLD_G = 0.005
 HEIGHT_TOLERANCE_MM = 0.05
 PROJECT = "專案檔"
@@ -171,6 +180,32 @@ def slicer_overrides(model, where):
 def override(key, value, source):
     text = format_value(value)
     return {"key": key, "value": text, "arg": f"--{key.replace('_', '-')}={text}", "source": source}
+
+
+def print_requirements(model, where):
+    """Validate model.json print_requirements; None when the model has none."""
+    values = model.get("print_requirements")
+    if values is None:
+        return None
+    if not isinstance(values, dict):
+        raise SettingsError(f"{where}: print_requirements must be an object with "
+                            f"{', '.join(REQUIREMENT_KEYS)}")
+    for key, value in values.items():
+        if key not in REQUIREMENT_KEYS:
+            raise SettingsError(f"{where}: print_requirements has unknown key {key!r} "
+                                f"(allowed: {', '.join(REQUIREMENT_KEYS)})")
+        if value is None:
+            continue
+        if key == "supports" and value not in SUPPORT_CHOICES:
+            raise SettingsError(f"{where}: print_requirements.supports must be \"none\", \"allowed\" or null, "
+                                f"not {value!r}")
+        if key in ("max_time_min", "max_filament_g") and not (printers.is_number(value) and value > 0):
+            raise SettingsError(f"{where}: print_requirements.{key} must be a positive number or null, "
+                                f"not {value!r}")
+        if key == "orientation" and not isinstance(value, str):
+            raise SettingsError(f"{where}: print_requirements.orientation must be a text or null, "
+                                f"not {value!r}")
+    return dict(values)
 
 
 def default_bed_type(printer_model, dirs):
@@ -585,6 +620,7 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
     where = printers.show_path(model_json, root)
     model_data = printers.read_json(model_json, root)
     overrides = slicer_overrides(model_data, where)
+    requirements = print_requirements(model_data, where)
     settings = print_settings.resolve(config, model_json, root, no_project=True)
     output = (cwd / output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -595,7 +631,8 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
            "created": datetime.now().astimezone().isoformat(timespec="seconds"),
            "app": APP, "app_version": None, "executable": None, "output": str(output),
            "settings_route": None, "project": None, "presets": None, "material": None,
-           "material_source": None, "overrides": [], "warnings": [], "parts": []}
+           "material_source": None, "overrides": [], "print_requirements": requirements,
+           "requirements_met": None, "warnings": [], "parts": []}
     parts, used = [], set()
     for given in files:
         path = (cwd / given).resolve()
@@ -823,10 +860,101 @@ def summarize(configured, supported, doc):
             "slicer_warnings": configured["part_warnings"], "settings": label}
 
 
+# ---------------------------------------------------------------------------
+# Print requirements
+
+
+def requirement(key, required, measured=None, result="not_set", detail=None, run=None):
+    return {"key": key, "required": required, "measured": measured, "result": result,
+            "detail": detail, "run": run}
+
+
+def judge(part, requirements):
+    """Judge one part against the model's print_requirements; a list in a fixed key order."""
+    requirements = requirements or {}
+    summary = part.get("summary") or {}
+    sliced = part["status"] == "ok"
+    supports = requirements.get("supports")
+    needs = summary.get("needs_support")
+    grams = summary.get("support_g")
+    entries = []
+
+    # Supports.
+    if supports is None:
+        entries.append(requirement("supports", None, detail="未設定"))
+    else:
+        wanted = "不可" if supports == "none" else "可以"
+        if not sliced:
+            measured, seen = None, f"未判定（切片狀態 {part['status']}）"
+        elif needs is None:
+            measured, seen = None, "無法得知是否需要支撐" + (f"（{summary['support_note']}）"
+                                                             if summary.get("support_note") else "")
+        elif needs:
+            measured, seen = True, "實測需要支撐" + (f"（約 {format_grams(grams)}）" if grams is not None else "")
+        else:
+            measured, seen = False, "實測不需要支撐"
+        detail = f"{wanted} → {seen}"
+        if not sliced:
+            result = "not_checked"
+        elif supports == "allowed":
+            # Supports are allowed: listed, never judged.
+            result = "not_set"
+        elif needs is None:
+            result = "not_checked"
+        else:
+            result = "fail" if needs else "pass"
+        entries.append(requirement("supports", supports, measured, result, detail,
+                                   summary.get("support_run") if sliced else None))
+
+    # Time and filament come from the slice that matches how the part would really be printed.
+    use_supported = (supports != "none" and needs is True and summary.get("supported_time_s") is not None)
+    run = "supported" if use_supported else "configured"
+    figures = {
+        "max_time_min": (summary.get("supported_time_s") if use_supported else summary.get("time_s"), 60),
+        "max_filament_g": (summary.get("supported_total_g") if use_supported else summary.get("total_g"), 1),
+    }
+    for key in ("max_time_min", "max_filament_g"):
+        limit = requirements.get(key)
+        value, scale = figures[key]
+        if limit is None:
+            entries.append(requirement(key, None, detail="未設定"))
+            continue
+        wanted = (f"{print_settings.format_number(limit)} 分" if key == "max_time_min"
+                  else f"{print_settings.format_number(limit)} g")
+        if not sliced:
+            entries.append(requirement(key, limit, None, "not_checked",
+                                       f"{wanted} → 未判定（切片狀態 {part['status']}）"))
+            continue
+        if value is None:
+            entries.append(requirement(key, limit, None, "not_checked", f"{wanted} → 切片器沒有回報", run))
+            continue
+        measured = round(value / scale, 2)
+        seen = format_duration(value) if key == "max_time_min" else format_grams(value)
+        result = "pass" if value <= limit * scale + 1e-9 else "fail"
+        entries.append(requirement(key, limit, measured, result, f"{wanted} → 實測 {seen}（{RUN_TEXT[run]}）", run))
+    return entries
+
+
+def requirements_met(parts):
+    results = [entry["result"] for part in parts for entry in part.get("requirements", [])]
+    if "fail" in results:
+        return False
+    if "not_checked" in results:
+        # A requirement that could not be judged on some part: not known to be met.
+        return None
+    return True if "pass" in results else None
+
+
 def finish(doc, output):
     statuses = [part["status"] for part in doc["parts"]]
+    for part in doc["parts"]:
+        part["requirements"] = judge(part, doc.get("print_requirements"))
+        part["orientation"] = (doc.get("print_requirements") or {}).get("orientation")
+    doc["requirements_met"] = requirements_met(doc["parts"])
     doc["status"] = worst(statuses)
     doc["exit_code"] = EXIT_CODES[doc["status"]]
+    if doc["status"] == "ok" and doc["requirements_met"] is False:
+        doc["exit_code"] = REQUIREMENTS_NOT_MET
     doc["app_version"] = next((p.get("app_version") for p in doc["parts"] if p.get("app_version")), None)
     path = Path(output) / REPORT_NAME
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2, default=list) + "\n", encoding="utf-8")
@@ -836,6 +964,15 @@ def finish(doc, output):
 
 # ---------------------------------------------------------------------------
 # Text output
+
+
+def width(text):
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+def pad(text, columns):
+    """Pad to `columns` display columns (full-width characters count two), at least two spaces."""
+    return text + " " * max(2, columns - width(text))
 
 
 def format_text(doc, other_material=None):
@@ -881,8 +1018,24 @@ def format_text(doc, other_material=None):
             if doc["material"]:
                 other = f"改用 {other_material} " if other_material else "改用其他材料時，"
                 lines.append(f"    以 {doc['material']} 計算。{other}時間與用料會略有不同。")
+        if doc.get("print_requirements") is not None:
+            lines.append("    列印要求")
+            for entry in part.get("requirements", []):
+                label = REQUIREMENT_LABELS[entry["key"]]
+                text = pad(label, 14) + entry["detail"]
+                if entry["result"] in RESULT_TEXT:
+                    text = pad(text, 56) + RESULT_TEXT[entry["result"]]
+                elif entry["required"] is not None:
+                    text = pad(text, 56) + "不判定"
+                lines.append("      " + text.rstrip())
+            if part.get("orientation"):
+                lines.append("      " + pad("擺向", 14) + part["orientation"])
+            if any(entry["result"] == "fail" for entry in part.get("requirements", [])):
+                lines.append("    設計不符合列印要求：要修改設計、改擺向或放寬要求，由使用者決定。")
         for message in part["warnings"]:
             lines.append(f"    提醒：{message}")
+    if doc.get("print_requirements") is None:
+        lines.append("列印要求：未設定，只列數字。")
     lines.extend("提醒：" + message for message in doc["warnings"])
     lines.append(f"報告：{doc.get('report_file')}")
     return "\n".join(lines)

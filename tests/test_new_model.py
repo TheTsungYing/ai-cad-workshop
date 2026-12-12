@@ -101,6 +101,7 @@ class NewModelTest(unittest.TestCase):
         self.assertEqual(data["name"], "桌邊理線夾")
         template = json.loads((REPO / "templates" / "model" / "model.json").read_text(encoding="utf-8"))
         self.assertEqual(set(data), set(template))
+        self.assertEqual(data["print_requirements"], {"supports": None})
         self.assertEqual([p.name for p in self.models.glob(".new-*")], [])
 
     def test_rejects_invalid_ids(self):

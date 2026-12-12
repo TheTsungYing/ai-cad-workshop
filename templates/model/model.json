@@ -1,5 +1,8 @@
 {
   "name": "",
   "parameters_mm": {},
-  "print_overrides": {}
+  "print_overrides": {},
+  "print_requirements": {
+    "supports": null
+  }
 }
