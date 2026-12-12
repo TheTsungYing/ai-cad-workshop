@@ -280,3 +280,139 @@ H2D 的切片專案可能記錄整個平台的寬度。設備與專案都選 H2D
 ### 與上游的差異
 
 上游的目錄範例和匯出說明見 [專案配置](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/project-layout.md) 與 [匯出](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/exports.md)。上游預設把輸出放在 `STEP/`、`STL/`、`3MF/` 等資料夾；本工作室改用 `work/`（暫存）和 `releases/rNNN/`（正式交付），兩者衝突時以工作室規則（`AGENTS.md`）為準。
+
+## 改造既有模型
+
+修改從網路下載的模型時使用。規則見 `AGENTS.md` 的「改造既有模型」。先依原檔格式決定路線：
+
+| 原檔 | 路線 | 交付 |
+| --- | --- | --- |
+| 有 STEP | 實體修改：讀入後加料或減料 | STEP，照一般流程 |
+| 只有 STL 或 3MF，受影響的零件幾何單純 | 量測重建：量出尺寸後重畫該零件 | 重畫件交 STEP |
+| 只有 STL 或 3MF，造型無法重畫 | 網格編修：在 Blender 修改網格 | STL 或 3MF |
+
+原頁面常另附 STEP，先找過再決定。以下以下載的 `hook.step` 為例，模型已用 `python tools/new_model.py cable-hook "理線掛勾"` 建立，命令從 `models/cable-hook/` 執行，並假設 `work/baseline/` 與 `work/r001/` 已建立。
+
+### 放入原檔並記錄來源
+
+把原檔原樣複製到 `references/vendor/`，算出 SHA256：
+
+```powershell
+python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" references/vendor/hook.step
+```
+
+在 `model.json` 加上 `upstream`。`parameters_mm` 只放這次變更的尺寸：
+
+```json
+{
+  "name": "理線掛勾",
+  "parameters_mm": {
+    "mount_hole_diameter": 3.4,
+    "mount_hole_x": 9,
+    "mount_hole_y": 0
+  },
+  "print_overrides": {},
+  "upstream": {
+    "url": "https://...",
+    "title": "原作標題",
+    "author": "原作者",
+    "license": "CC BY 4.0",
+    "retrieved": "2026-12-12",
+    "route": "solid-edit",
+    "files": [
+      {"path": "references/vendor/hook.step", "sha256": "261cea08...", "units": "mm"}
+    ]
+  }
+}
+```
+
+`route` 填 `solid-edit`（實體修改）、`rebuild`（量測重建）或 `mesh-edit`（網格編修）。查不到的欄位填「待確認」。
+
+### 檢查原檔並量測基線
+
+```powershell
+cad step inspect references/vendor/hook.step
+cad step export references/vendor/hook.step references/vendor/hook.xbf
+cad run ../../tools/measure_step.py references/vendor/hook.step --output-json work/baseline/measurements.json
+cad step dfm references/vendor/hook.step --process printing --technology fdm
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `cad step inspect` | 零件數、外尺寸、原點位置與體積。尺寸不合理時先確認單位 |
+| `cad step export ... .xbf` | 轉成 XBF，建模腳本讀它比讀 STEP 快 |
+| `tools/measure_step.py --output-json` | 原件的孔、槽、壁厚，存成基線 |
+| `cad step dfm` | 原件本身的可印性，分清楚哪些問題是原件就有的 |
+
+### 實體修改
+
+`src/remix.py`，在原件上開一個安裝孔：
+
+```python
+import json
+from pathlib import Path
+
+import build123d as bd
+from cad import model, xbf
+from cad.build123d import leaves
+
+MODEL_DIR = Path(__file__).resolve().parents[1]
+
+
+@model
+def remix():
+    p = json.loads((MODEL_DIR / "model.json").read_text(encoding="utf-8"))["parameters_mm"]
+    original = xbf.read(MODEL_DIR / "references/vendor/hook.xbf")
+    parts = leaves(original)
+    if len(parts) != 1:
+        raise ValueError(f"expected one part in the source file, found {len(parts)}")
+    body = parts[0]
+    box = body.bounding_box()
+    cutter = bd.Pos(p["mount_hole_x"], p["mount_hole_y"], box.center().Z) * bd.Cylinder(
+        p["mount_hole_diameter"] / 2, box.size.Z + 2)
+    body = body - cutter
+    body.label = "hook"
+    return body
+
+
+if __name__ == "__main__":
+    remix()
+```
+
+- `leaves(original)` 取出原檔裡已就定位的零件。原檔有多個零件時依 `label` 挑出要改的那一件。
+- 位置以原檔的座標為準，先用 `cad step inspect` 或基線量測確認原點在哪裡。
+
+建模、匯出、回讀：
+
+```powershell
+cad run src/remix.py
+cad model export $id work/r001/cable-hook_r001.step
+cad model export $id work/r001/cable-hook_r001.stl --tolerance 0.02
+cad run ../../tools/measure_step.py work/r001/cable-hook_r001.step --output-json work/r001/measurements.json
+```
+
+STEP 與帶 `--tolerance` 的網格要分兩次匯出；同一個命令裡有 STEP 又有 `--tolerance` 會被拒絕。
+
+把 `work/r001/measurements.json` 與基線逐項對照。這個例子應該只多出一個 ⌀3.4 的孔，體積減少的量等於孔的體積，外尺寸、其他孔槽與壁厚不變。對照結果填入 `release.md` 的「與原件基線的差異」。
+
+### 只有網格時
+
+```powershell
+cad threemf export references/vendor/hook.3mf references/vendor/hook.stl
+cad stl dfm references/vendor/hook.stl --process printing --technology fdm
+```
+
+3MF 先轉成 STL。`cad stl dfm` 最後一行列出體積、殼數與最小壁厚，並說明網格無法判定的項目；保存它的輸出作為基線。3MF 也可直接用 `cad threemf dfm` 檢查。
+
+量測重建時，在腳本裡以 `stl.read` 讀出外尺寸與頂點座標作為重畫的依據：
+
+```python
+from cad import stl
+
+mesh = stl.read(MODEL_DIR / "references/vendor/hook.stl")
+size = mesh.bounding_box().size   # mesh.vertices、mesh.triangles 可取得座標
+```
+
+網格不能放進模型，也不能轉成 STEP。重畫件交付前要對照原網格的外尺寸，以及它與沿用件的接合尺寸。
+
+網格編修在 Blender 進行，編修腳本存入 `src/`，交付的 STL 或 3MF 以 `cad stl dfm` 或 `cad threemf dfm` 檢查。`tools/measure_step.py` 不讀網格，所以孔徑、間隙這類尺寸要在切片器或試印確認，並寫入 `release.md` 的待確認。
