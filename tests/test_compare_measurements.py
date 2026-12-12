@@ -177,6 +177,62 @@ class CompareTest(unittest.TestCase):
         self.assert_group(self.compare(tol=0.05)["cylinders"], unchanged=1)
 
 
+def mesh_report(volume=4500.0, size=(40.0, 20.0, 6.0), shells=1, valid=True):
+    """What measure_mesh.py writes for an STL: totals only, no holes, gaps or walls."""
+    return {"file": "plate.stl", "source": "mesh", "format": "stl-binary", "units": "mm", "triangles": 44,
+            "vertices": 24, "solid_count": shells, "valid": valid, "watertight": valid, "winding_consistent": True,
+            "bounds": {"min": [-20.0, -10.0, 0.0], "max": [20.0, 10.0, 6.0], "size": list(size)},
+            "volume_mm3": volume, "solids": [], "not_measured": []}
+
+
+class MeshReportTest(unittest.TestCase):
+    def test_two_mesh_reports_compare_totals_only(self):
+        result = compare_measurements.compare(mesh_report(), mesh_report(volume=4445.6))
+        self.assertEqual(result["sources"], {"baseline": "mesh", "current": "mesh"})
+        self.assertFalse(result["features_compared"])
+        self.assertFalse(result["identical"])
+        self.assertEqual(set(result["summary"]), {"solid_count", "valid", "size", "volume_mm3"})
+        self.assertTrue(result["summary"]["volume_mm3"]["changed"])
+        self.assertFalse(result["summary"]["size"]["changed"])
+        for name in ("cylinders", "gaps", "walls", "fillets"):
+            self.assertNotIn(name, result)
+        self.assertTrue(any("baseline and current reports are of a mesh" in text for text in result["not_compared"]))
+        self.assertNotIn(compare_measurements.MESH_NOTE, result["not_compared"])
+
+    def test_identical_mesh_reports(self):
+        self.assertTrue(compare_measurements.compare(mesh_report(), mesh_report())["identical"])
+
+    def test_mesh_that_stopped_being_closed(self):
+        result = compare_measurements.compare(mesh_report(), mesh_report(volume=None, valid=False, shells=2))
+        summary = result["summary"]
+        self.assertEqual(summary["volume_mm3"], {"baseline": 4500.0, "current": None, "changed": True})
+        self.assertTrue(summary["valid"]["changed"])
+        self.assertTrue(summary["solid_count"]["changed"])
+        text = compare_measurements.human(result)
+        self.assertIn("Volume: 4500.000 mm3 -> not measured", text)
+        self.assertIn("Valid: True -> False", text)
+
+    def test_mesh_against_step_compares_totals_and_says_why(self):
+        # A part rebuilt from a mesh's measurements: the original is the mesh, the delivery a STEP.
+        result = compare_measurements.compare(mesh_report(volume=4498.7), report())
+        self.assertEqual(result["sources"], {"baseline": "mesh", "current": "step"})
+        self.assertFalse(result["features_compared"])
+        self.assertTrue(result["summary"]["volume_mm3"]["changed"])
+        self.assertIn(compare_measurements.MESH_NOTE, result["not_compared"])
+        self.assertTrue(any("the baseline report is of a mesh" in text for text in result["not_compared"]))
+        text = compare_measurements.human(result)
+        self.assertIn("baseline: plate.stl (mesh)", text)
+        self.assertIn("current:  plate.step\n", text)
+        self.assertNotIn("Cylindrical features", text)
+        self.assertNotIn("Min wall", text)
+
+    def test_step_reports_still_compare_features(self):
+        result = compare_measurements.compare(report(), report())
+        self.assertTrue(result["features_compared"])
+        self.assertEqual(result["sources"], {"baseline": "step", "current": "step"})
+        self.assertIn("min_wall_thickness", result["summary"])
+
+
 class CommandLineTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="compare-measurements-test-")
@@ -226,7 +282,7 @@ class CommandLineTest(unittest.TestCase):
         other = self.write("settings.json", {"name": "not a report"})
         broken = self.folder / "broken.json"
         broken.write_text("{", encoding="utf-8")
-        for path, words in ((self.folder / "missing.json", "cannot read"), (other, "not a measure_step.py report"),
+        for path, words in ((self.folder / "missing.json", "cannot read"), (other, "not a measurement report"),
                             (broken, "is not JSON")):
             with self.subTest(path=path.name):
                 result = self.run_tool(self.before, path)

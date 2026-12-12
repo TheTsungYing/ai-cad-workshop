@@ -1,15 +1,18 @@
-"""Compare two measure_step.py reports: the part before a change and the part after it.
+"""Compare two measurement reports: the part before a change and the part after it.
 
 Shows what a change did to a downloaded or an earlier model, and what it left alone:
     python tools/compare_measurements.py work/baseline/measurements.json work/r001/measurements.json
     python tools/compare_measurements.py baseline.json current.json --json
 
-Both files come from `cad run tools/measure_step.py <step> --output-json <file>`. Compares solid
-count, size, volume, cylindrical features, assembly bores, fillets, gaps, walls and the counts of
-other faces. A feature that kept its place is paired with its counterpart, so an enlarged hole or a
-widened slot reads as one changed feature, not as one removed and one added. Differences are
-reported, never judged: which of them were intended is for the model's brief to say, so the exit
-code is 0 whether or not anything differs. Standard library only; needs no cad.
+Each file comes from `cad run tools/measure_step.py <step> --output-json <file>` or, for a mesh,
+from `python tools/measure_mesh.py <stl> --output-json <file>`. Compares solid count, size and
+volume, and between two STEP reports also cylindrical features, assembly bores, fillets, gaps,
+walls and the counts of other faces; a mesh holds none of those, so with a mesh report on either
+side only the totals are compared and the output says so. A feature that kept its place is paired
+with its counterpart, so an enlarged hole or a widened slot reads as one changed feature, not as
+one removed and one added. Differences are reported, never judged: which of them were intended is
+for the model's brief to say, so the exit code is 0 whether or not anything differs. Standard
+library only; needs no cad.
 """
 
 import argparse
@@ -19,12 +22,15 @@ import sys
 from pathlib import Path
 
 VALUE_TOL = 0.001  # mm: measure_step rounds lengths to 0.001, so one count apart is rounding
-REQUIRED = ("solid_count", "bounds", "volume_mm3", "cylinders", "fillets", "gaps", "walls")
+REQUIRED = ("solid_count", "bounds", "volume_mm3")
+FEATURES = ("cylinders", "fillets", "gaps", "walls")  # what a STEP report holds and a mesh report does not
+GROUPS = ("cylinders", "assembly_bores", "gaps", "walls")
 NOT_COMPARED = [
-    "each solid's own size and volume in a file with several solids (the totals and the features are compared)",
+    "each solid's own size and volume in a file with several solids",
     "the two parts' positions: a part moved as a whole reads as every feature removed and added again",
     "what measure_step does not measure, listed under not_measured in its JSON (curved or sloped walls, threads, text)",
 ]
+MESH_NOTE = "a mesh's size and volume carry its triangles' chord error, so a mesh and a STEP of one shape differ slightly"
 WALL_NOTE = "a wall listed as removed may only have been cut through: measure_step counts a wall while it is solid all the way across"
 
 
@@ -134,22 +140,50 @@ def scalar(a, b):
     return {"baseline": a, "current": b, "changed": changed}
 
 
-def compare(baseline, current, tol=0.01):
-    def cylinder_class(a, b):
-        return a["kind"] == b["kind"] and a["concave"] == b["concave"] and same_direction(a, b)
+def kind_of(report):
+    return "mesh" if report.get("source") == "mesh" else "step"
 
-    walls_a, walls_b = baseline["walls"], current["walls"]
+
+def compare_totals(baseline, current, tol):
+    kinds = {"baseline": kind_of(baseline), "current": kind_of(current)}
     result = {
         "baseline_file": baseline.get("file"),
         "current_file": current.get("file"),
+        "sources": kinds,
         "tolerance_mm": tol,
         "summary": {
             "solid_count": scalar(baseline["solid_count"], current["solid_count"]),
             "valid": scalar(baseline.get("valid"), current.get("valid")),
             "size": scalar(baseline["bounds"]["size"], current["bounds"]["size"]),
             "volume_mm3": scalar(baseline["volume_mm3"], current["volume_mm3"]),
-            "min_wall_thickness": scalar(walls_a.get("min_thickness"), walls_b.get("min_thickness")),
         },
+        "not_compared": NOT_COMPARED[:1],
+    }
+    size = result["summary"]["size"]
+    size["changed"] = any(differs(a, b) for a, b in zip(size["baseline"], size["current"]))
+    if kinds["baseline"] != kinds["current"]:
+        result["not_compared"] = result["not_compared"] + [MESH_NOTE]
+    return result
+
+
+def compare(baseline, current, tol=0.01):
+    def cylinder_class(a, b):
+        return a["kind"] == b["kind"] and a["concave"] == b["concave"] and same_direction(a, b)
+
+    result = compare_totals(baseline, current, tol)
+    lacking = [side for side, report in (("baseline", baseline), ("current", current))
+               if any(key not in report for key in FEATURES)]
+    result["features_compared"] = not lacking
+    if lacking:
+        result["not_compared"] = result["not_compared"] + [
+            "holes, slots, walls and fillets: the {} report{} of a mesh, which holds none of them".format(
+                " and ".join(lacking), " is" if len(lacking) == 1 else "s are")]
+        result["identical"] = not any(item["changed"] for item in result["summary"].values())
+        return result
+
+    walls_a, walls_b = baseline["walls"], current["walls"]
+    result["summary"]["min_wall_thickness"] = scalar(walls_a.get("min_thickness"), walls_b.get("min_thickness"))
+    result.update({
         "cylinders": compare_features(baseline["cylinders"], current["cylinders"], cylinder_class,
                                       (same_place, same_line), ("diameter", "length", "sweep_deg"), tol),
         "assembly_bores": compare_features(baseline.get("assembly_bores", []), current.get("assembly_bores", []),
@@ -165,11 +199,9 @@ def compare(baseline, current, tol=0.01):
             [{"type": t, "count": n} for t, n in baseline.get("other_faces", {}).items()],
             [{"type": t, "count": n} for t, n in current.get("other_faces", {}).items()],
             lambda f: f["type"], lambda f: {"type": f["type"]}),
-        "not_compared": NOT_COMPARED,
-    }
-    size = result["summary"]["size"]
-    size["changed"] = any(differs(a, b) for a, b in zip(size["baseline"], size["current"]))
-    groups = [result[name] for name in ("cylinders", "assembly_bores", "gaps", "walls")]
+        "not_compared": result["not_compared"] + NOT_COMPARED[1:],
+    })
+    groups = [result[name] for name in GROUPS]
     result["identical"] = not (
         any(item["changed"] for item in result["summary"].values())
         or any(group["changed"] or group["removed"] or group["added"] for group in groups)
@@ -235,7 +267,9 @@ def feature_lines(title, group, text, several):
 def human(result):
     summary = result["summary"]
     several = max(summary["solid_count"]["baseline"], summary["solid_count"]["current"]) > 1
-    lines = [f"baseline: {result['baseline_file']}", f"current:  {result['current_file']}"]
+    tag = lambda side: " (mesh)" if result["sources"][side] == "mesh" else ""
+    lines = [f"baseline: {result['baseline_file']}{tag('baseline')}",
+             f"current:  {result['current_file']}{tag('current')}"]
     if result["identical"]:
         lines.append("No differences found.")
 
@@ -251,9 +285,13 @@ def human(result):
         row("Valid", summary["valid"], str)
     row("Size", summary["size"], size)
     volume = summary["volume_mm3"]
-    row("Volume", volume, lambda v: f"{v:.3f} mm3")
-    if volume["changed"]:
+    row("Volume", volume, lambda v: "not measured" if v is None else f"{v:.3f} mm3")
+    if volume["changed"] and None not in (volume["baseline"], volume["current"]):
         lines[-1] += f" ({volume['current'] - volume['baseline']:+.3f})"
+    if not result["features_compared"]:
+        lines.append("Not compared:")
+        lines += [f"  {text}" for text in result["not_compared"]]
+        return "\n".join(lines)
     row("Min wall between parallel planes", summary["min_wall_thickness"],
         lambda v: "none found" if v is None else f"{v:.3f}")
     lines += feature_lines("Cylindrical features", result["cylinders"], cylinder_text, several)
@@ -289,15 +327,16 @@ def load(path):
         sys.exit(f"compare_measurements: {path} is not JSON: {error}")
     missing = [key for key in REQUIRED if not isinstance(data, dict) or key not in data]
     if missing:
-        sys.exit(f"compare_measurements: {path} is not a measure_step.py report (missing: {', '.join(missing)}). "
-                 "Make one with `cad run tools/measure_step.py <step> --output-json <file>`.")
+        sys.exit(f"compare_measurements: {path} is not a measurement report (missing: {', '.join(missing)}). "
+                 "Make one with `cad run tools/measure_step.py <step> --output-json <file>`, "
+                 "or for a mesh `python tools/measure_mesh.py <stl> --output-json <file>`.")
     return data
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("baseline", help="measure_step.py report of the part before the change")
-    parser.add_argument("current", help="measure_step.py report of the part after the change")
+    parser.add_argument("baseline", help="measure_step.py or measure_mesh.py report of the part before the change")
+    parser.add_argument("current", help="the same kind of report of the part after the change")
     parser.add_argument("--tolerance", type=float, default=0.01, metavar="MM",
                         help="how far a feature's centre may sit from its counterpart's and still be "
                              "in the same place (default 0.01)")
