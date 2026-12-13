@@ -11,7 +11,8 @@ Reads binary and ASCII STL (a binary file is recognised by its size, even when i
 with "solid"). Vertices with exactly equal coordinates are merged; triangles that repeat a vertex are
 counted as degenerate and left out. Reports shells (connected triangles, listed as "solids" for tools
 that read measure_step.py reports), whether each is watertight (no edge used an odd number of times:
-an edge used once is a hole's rim) and consistently wound (each edge traversed as often one way as the
+an edge used once is a hole's rim; "open_edges_bounds" is the box around those edges, where to look for
+the hole) and consistently wound (each edge traversed as often one way as the
 other), bounding boxes, and, only for a closed and consistently wound mesh or shell, its volume. An
 edge used by more than two triangles is counted apart: bodies that touch along an edge share it once
 their equal vertices are merged, which is common in downloaded files and is not a hole. The volume
@@ -150,11 +151,12 @@ def measure(path, units="mm"):
                     parent[rb] = ra
 
     roots = [find(parent, t) for t in range(len(faces))]
-    open_edges, shared_edges, misrouted = {}, {}, {}
-    for forward, backward, t in edges.values():
+    open_edges, shared_edges, misrouted, open_points = {}, {}, {}, []
+    for (start, end), (forward, backward, t) in edges.items():
         root, uses = roots[t], forward + backward
         if uses % 2:
             open_edges[root] = open_edges.get(root, 0) + 1
+            open_points += [vertices[start], vertices[end]]
         elif forward != backward:
             misrouted[root] = misrouted.get(root, 0) + 1
         if uses > 2:
@@ -209,6 +211,7 @@ def measure(path, units="mm"):
         "watertight": watertight,
         "winding_consistent": winding,
         "open_edges": sum(open_edges.values()),
+        "open_edges_bounds": bbox_dict(*bounds_of(open_points)) if open_points else None,
         "nonmanifold_edges": sum(shared_edges.values()),
         "normals": (("outward" if total_signed > 0 else "inward") if closed else None),
         "bounds": bounds,
@@ -260,6 +263,9 @@ def human(data):
             lines.append("  shell {}: {}, {} triangles, min {} size {} {}".format(
                 s["index"], condition(s), s["triangles"], fmt(s["bounds"]["min"]), fmt(s["bounds"]["size"]),
                 volume_text(s)))
+    if data["open_edges_bounds"]:
+        box = data["open_edges_bounds"]
+        lines.append("Open edges lie within min {} max {}".format(fmt(box["min"]), fmt(box["max"])))
     if data["unit_hint"]:
         lines.append(data["unit_hint"])
     lines.append("Not measured on a mesh: hole diameters, gaps and wall thickness (see cad stl dfm for sampled walls)")

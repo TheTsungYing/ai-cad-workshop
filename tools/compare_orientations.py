@@ -8,11 +8,14 @@ The candidates come from cad's geometric ranking (`cad step dfm` or `cad stl dfm
 the cad server must be running, it is never started here). The current orientation is always
 compared, then cad's best ranked others until --count (default 4), leaving out those that do not fit
 the build volume and mirror twins. The part's mesh (a STEP is converted once with `cad step export`)
-is turned into each orientation and every turned mesh is sliced with slice_report.py. Rows are ranked:
-print requirement failures last, then no support needed first, less support filament, shorter time
-as it would really be printed, cad's rank. It writes orientation-report.json and prints a table with
-a recommendation. Exit codes: 0 compared, 1 candidates, conversion or every slice failed, 3 no
-Bambu Studio or settings undecided (cad's geometric ranking is still listed).
+is turned into each orientation and every turned mesh is sliced with slice_report.py. The part's mesh
+is checked for holes as slice_report.py does (for a STEP also at 0.01 mm): a mesh that is not closed
+is still compared, with exit code 5. Rows are ranked: print requirement failures last, then no
+support needed first, less support filament, shorter time as it would really be printed, cad's rank.
+It writes orientation-report.json and prints a table with a recommendation. Exit codes: 0 compared,
+1 candidates, conversion or every slice failed, or the output folder is in use, 3 no Bambu Studio or
+settings undecided (cad's geometric ranking is still listed), 5 the part's mesh is not closed (fix
+the geometry; it comes before the other codes).
 """
 
 import argparse
@@ -50,6 +53,7 @@ BBOX_TOLERANCE_MM = 0.1
 BBOX_RELATIVE = 0.01
 CAD_TIMEOUT = 600
 EXIT_DONE, EXIT_FAILED, EXIT_SKIPPED = 0, 1, 3
+EXIT_MESH = sr.MESH_NOT_CLOSED
 
 SettingsError = printers.SettingsError
 
@@ -62,13 +66,16 @@ class CandidateError(Exception):
 # Getting candidates from cad
 
 
-def cad_flags(effective):
-    """cad dfm flags for the workshop's effective nozzle, layer height and build volume, when known."""
+def cad_flags(effective, layer_mm=None):
+    """cad dfm flags for the workshop's effective nozzle and build volume and the layer height the
+    slice will use (`layer_mm`, else the explicit setting), when known."""
     flags = []
     if effective.get("nozzle_mm") is not None:
         flags += ["--nozzle", print_settings.format_number(effective["nozzle_mm"])]
-    if effective.get("layer_height_mm") is not None:
-        flags += ["--layer-height", print_settings.format_number(effective["layer_height_mm"])]
+    if layer_mm is None:
+        layer_mm = effective.get("layer_height_mm")
+    if layer_mm is not None:
+        flags += ["--layer-height", print_settings.format_number(layer_mm)]
     volume = effective.get("build_volume_mm")
     if isinstance(volume, list) and len(volume) == 3 and None not in volume:
         flags += ["--build-volume", "x".join(print_settings.format_number(v) for v in volume)]
@@ -386,7 +393,8 @@ def new_doc(model_dir, model_json, given, path, output, count):
             "created": datetime.now().astimezone().isoformat(timespec="seconds"),
             "input": given, "input_path": str(path), "output": str(output), "count": count,
             "app": sr.APP, "app_version": None, "material": None, "material_source": None,
-            "print_requirements": None, "candidates_source": None, "cad_flags": [], "source_mesh": None,
+            "print_requirements": None, "candidates_source": None, "cad_flags": [],
+            "check_layer_height": None, "source_mesh": None, "source_mesh_checks": [], "mesh_closed": None,
             "candidates_considered": [], "orientations": [], "ranking": [], "excluded": [],
             "recommendation": None, "warnings": [], "slice_report": None}
 
@@ -425,8 +433,11 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
         return fail(f"只接受 STEP 或 STL，不是 {path.suffix or '沒有副檔名'}")
     kind = "stl" if suffix == ".stl" else "step"
 
-    # Candidates.
-    flags = cad_flags(settings["effective"])
+    # Candidates, judged at the layer height the slices will use.
+    layer = sr.slicer_presets.check_layer_height(root / "config", model_json, root, dirs=dirs, project=project,
+                                                 no_project=no_project)
+    doc["check_layer_height"] = {key: layer.get(key) for key in ("mm", "origin", "source", "note")}
+    flags = cad_flags(settings["effective"], layer.get("mm"))
     doc["cad_flags"] = flags
     doc["candidates_source"] = f"cad {kind} dfm --candidates"
     try:
@@ -440,8 +451,10 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
 
     # The mesh.
     meshes = output / "meshes"
-    if meshes.exists():
-        shutil.rmtree(meshes)
+    try:
+        sr.clear_path(meshes)
+    except sr.OutputBusy as error:
+        return fail(str(error))
     meshes.mkdir(parents=True)
     source = path
     if kind == "step":
@@ -455,6 +468,11 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
         _, triangles = measure_mesh.read_stl(source)
     except (measure_mesh.MeshError, OSError, struct.error) as error:
         return fail(f"無法讀取網格 {source}：{error}")
+    # Closed or not is the same in every orientation: checked once, on the mesh before turning.
+    checks, closed, notes = sr.check_meshes(source, path if kind == "step" else None, tolerance, converter,
+                                            output / "mesh-check", slug(path.stem))
+    doc.update(source_mesh_checks=checks, mesh_closed=closed)
+    doc["warnings"].extend(notes)
 
     rows = []
     for index, candidate in enumerate(chosen, 1):
@@ -488,7 +506,8 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
         row["requirements"] = part.get("requirements", [])
         state, failed = requirement_state(row["requirements"], requirements)
         row["requirements_state"], row["failed_requirements"] = state, failed
-        row["warnings"].extend(part.get("warnings", []))
+        # What the mesh check found is the same in every orientation: said once for the source mesh.
+        row["warnings"].extend(w for w in part.get("warnings", []) if w != sr.MESH_OPEN_WARNING and w not in notes)
 
     if sliced["status"] == "skipped":
         reason = next((p["reason"] for p in sliced["parts"] if p.get("reason")), "沒有切片")
@@ -504,6 +523,9 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
 
 
 def finish(doc, output):
+    if doc.get("mesh_closed") is False:
+        # As in slice_report: "do not deliver this as it is" comes before the other codes.
+        doc["exit_code"] = EXIT_MESH
     path = Path(output) / REPORT_NAME
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     doc["report_file"] = str(path)
@@ -578,6 +600,9 @@ def format_text(doc):
     version = f" ({sr.APP} {doc['app_version']})" if doc.get("app_version") else ""
     lines = [f"Orientation comparison for {doc['model']}{version}"]
     rows = {r["index"]: r for r in doc["orientations"]}
+    if doc.get("mesh_closed") is False:
+        lines.append(f"  來源網格{sr.mesh_text(doc['source_mesh_checks'], False)}。比較結果僅供參考，"
+                     f"請修正幾何後重新匯出再比較。")
     if doc["status"] == "skipped":
         lines.append(f"  沒有實際切片：{doc['reason']}")
         lines.append("  以下是 cad 的幾何估算（不是切片結果）：")
@@ -657,8 +682,11 @@ def main(argv=None, root=ROOT, dirs=None, command=None, converter=sr.cad_convert
                       project=args.project, no_project=args.no_project, timeout=args.timeout, slicer=args.slicer,
                       tolerance=args.tolerance, dirs=dirs, command=command, converter=converter,
                       candidates=candidates)
-    except (SettingsError, OSError) as error:
+    except SettingsError as error:
         print(f"compare_orientations: {error}", file=sys.stderr)
+        return EXIT_FAILED
+    except OSError as error:
+        print(f"compare_orientations: 無法寫入輸出資料夾或報告：{error}", file=sys.stderr)
         return EXIT_FAILED
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")

@@ -65,9 +65,13 @@ def inspect_project(path, book):
     _, spec = printers.lookup(book, model) if model else (None, None)
     filaments = settings.get("filament_type")
     materials = [v for v in filaments if isinstance(v, str) and v.strip()] if isinstance(filaments, list) else []
+    layer = settings.get("layer_height")
+    if isinstance(layer, list):
+        layer = layer[0] if layer else None
     return {"printer": model, "nozzles_mm": diameters if all(diameters) else [], "filament_types": materials,
             "build_volume_mm": rectangular_volume(settings),
-            "catalog_volume_mm": spec.get("build_volume_mm") if spec else None}
+            "catalog_volume_mm": spec.get("build_volume_mm") if spec else None,
+            "layer_height_mm": positive(layer)}
 
 
 def project_mode_limits(project, spec, mode, profile, book):
@@ -143,7 +147,8 @@ def measured_parts(path, separate, root):
 
 def snapshot(result):
     fields = ("model", "printer_profile", "print_mode", "effective", "sources", "unresolved", "specifications",
-              "printer_file", "printer_projects", "slicer_settings", "slicer_mode_limits", "size_checks", "warnings")
+              "printer_file", "printer_projects", "slicer_settings", "slicer_mode_limits", "check_layer_height",
+              "size_checks", "warnings")
     return {"format": 1, **{k: result[k] for k in fields if k in result}}
 
 
@@ -173,8 +178,19 @@ def compare(path, result, root):
         is_setting = key not in ("printer_profile", "slicer_settings", "print_mode")
         before = (old["effective"] if is_setting else old).get(key)
         after = (result["effective"] if is_setting else result).get(key)
+        if key == "slicer_settings" and isinstance(before, dict) and isinstance(after, dict) \
+                and "layer_height_mm" not in before:
+            # Snapshots older than the project's layer height: compare what they recorded.
+            after = {k: v for k, v in after.items() if k != "layer_height_mm"}
         if before != after:
             changes.append({"field": key, "then": before, "now": after, "recheck": hint})
+    # The layer height the check derived; older snapshots without it are not compared, and a change
+    # of the explicit layer_height_mm is already listed above.
+    then, now = old.get("check_layer_height"), result.get("check_layer_height")
+    listed = any(change["field"] == "layer_height_mm" for change in changes)
+    if not listed and isinstance(then, dict) and isinstance(now, dict) and then.get("mm") != now.get("mm"):
+        changes.append({"field": "check_layer_height", "then": then.get("mm"), "now": now.get("mm"),
+                        "recheck": RECHECK["layer_height_mm"]})
     return changes
 
 

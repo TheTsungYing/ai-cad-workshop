@@ -7,12 +7,17 @@ Run from the model folder, one file per printed part, axes in the intended print
     python ../../tools/slice_report.py desk-cable-clip <file> --output <folder> --project "releases/r001/bambu/A1 fit test.3mf"
 
 STEP files are converted with `cad step export` (the cad server must be running); STL and 3MF are
-sliced as they are. The settings come from the model's saved Bambu Studio project when there is one,
-otherwise from slicer_presets.py. When the settings have supports off, a second slice with supports on
-answers whether the part needs them. When model.json has print_requirements (supports, max_time_min,
-max_filament_g, orientation), each sliced part is judged against them; otherwise only numbers are
-reported. It writes slice-report.json and prints a summary. Exit codes: 0 ok, 1 failed or untrusted,
-3 skipped (nothing was checked), 4 sliced but the print requirements are not met.
+sliced as they are. Before any slicing, and also without Bambu Studio, each mesh is checked for holes:
+the one that is sliced and, for a STEP, a second one converted at 0.01 mm. A mesh with open edges
+usually means a zero-thickness sliver in the geometry; it is still sliced, and the exit code is 5.
+The settings come from the model's saved Bambu Studio project when there is one, otherwise from
+slicer_presets.py. When the settings have supports off, a second slice with supports on answers
+whether the part needs them. A slicer process that dies without a result is run once more. When
+model.json has print_requirements (supports, max_time_min, max_filament_g, orientation), each sliced
+part is judged against them; otherwise only numbers are reported. It writes slice-report.json and
+prints a summary. Exit codes: 0 ok, 1 failed or untrusted, 3 skipped (not sliced), 4 sliced but the
+print requirements are not met, 5 a mesh is not closed (fix the geometry before delivery; it comes
+before the other codes).
 """
 
 import argparse
@@ -25,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
@@ -45,6 +51,13 @@ REPORT_NAME = "slice-report.json"
 SEVERITY = {"ok": 0, "skipped": 1, "untrusted": 2, "failed": 3}
 EXIT_CODES = {"ok": 0, "failed": 1, "untrusted": 1, "skipped": 3}
 REQUIREMENTS_NOT_MET = 4
+MESH_NOT_CLOSED = 5
+# A STEP is also meshed this fine for the closed-mesh check: nearer to what a slicer makes of the
+# STEP itself than cad's default (a quarter per cent of the part).
+FINE_CHECK_TOLERANCE_MM = 0.01
+MESH_OPEN_WARNING = "網格不封閉，切片數字僅供參考"
+MESH_NOT_CHECKED = "沒有檢查網格是否封閉"
+CLEAR_TRIES, CLEAR_WAIT_S = 3, 0.3
 REQUIREMENT_KEYS = ("supports", "max_time_min", "max_filament_g", "orientation")
 SUPPORT_CHOICES = ("none", "allowed")
 REQUIREMENT_LABELS = {"supports": "支撐", "max_time_min": "時間上限", "max_filament_g": "用料上限"}
@@ -72,6 +85,10 @@ SettingsError = printers.SettingsError
 
 class ConversionError(Exception):
     """A STEP file could not be turned into a mesh."""
+
+
+class OutputBusy(SettingsError):
+    """A file or folder of an earlier run could not be removed."""
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +394,28 @@ def project_settings(path):
 # Running the slicer
 
 
+def clear_path(path):
+    """Remove a file or folder left by an earlier run.
+
+    Antivirus, indexing or a process that has only just ended can hold it for a moment: tried
+    CLEAR_TRIES times, then OutputBusy with what to do about it.
+    """
+    path = Path(path)
+    for attempt in range(CLEAR_TRIES):
+        try:
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+            return
+        except OSError as error:
+            problem = error
+            if attempt < CLEAR_TRIES - 1:
+                time.sleep(CLEAR_WAIT_S)
+    raise OutputBusy(f"無法清除上一次的輸出 {path}：{problem}。有程式正在使用這個資料夾（例如開著其中檔案的 "
+                     f"{APP}，或工作目錄在裡面的終端機）。關閉後重跑，或用 --output 指定另一個資料夾。")
+
+
 def hidden_window():
     if os.name != "nt":
         return {}
@@ -389,12 +428,18 @@ def hidden_window():
 def run_slicer(prefix, args, folder, timeout):
     """Run the slicer with its working folder in `folder`; return what happened."""
     folder = Path(folder)
-    if folder.exists():
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
     argv = [str(a) for a in (*prefix, *args)]
     errors = folder / "stderr.txt"
     outcome = {"argv": argv, "folder": str(folder), "exit_code": None, "timed_out": False, "error": None}
+    try:
+        clear_path(folder)
+        folder.mkdir(parents=True)
+    except OutputBusy as error:
+        outcome["error"] = str(error)
+        return outcome
+    except OSError as error:
+        outcome["error"] = f"無法建立切片的資料夾 {folder}：{error}"
+        return outcome
     try:
         with errors.open("wb") as stderr:
             process = subprocess.Popen(argv, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -419,7 +464,8 @@ def read_run(outcome, export_name):
            "ok": False, "error": None, "return_code": None, "error_string": None, "app_version": None,
            "time_s": None, "model_time_s": None, "total_g": None, "total_m": None, "support_used": None,
            "support_g": None, "support_s": None, "features": {}, "extrusion_note": None,
-           "slicer_warnings": [], "part_warnings": [], "objects": [], "settings": {}, "sliced_3mf": None}
+           "slicer_warnings": [], "part_warnings": [], "objects": [], "settings": {}, "sliced_3mf": None,
+           "attempts": 1, "first_failure": None}
     if outcome["error"]:
         run["error"] = outcome["error"]
         return run
@@ -506,6 +552,47 @@ def read_run(outcome, export_name):
     return run
 
 
+def crashed(outcome):
+    """The slicer process died without a verdict: a nonzero exit code and no result.json.
+
+    An error the slicer reports itself (result.json with a return_code, such as -100) repeats on
+    every run, and so does a timeout: neither counts.
+    """
+    return (outcome["error"] is None and not outcome["timed_out"] and outcome["exit_code"] not in (0, None)
+            and not (Path(outcome["folder"]) / "result.json").is_file())
+
+
+def slice_run(command, args, folder, timeout, export_name):
+    """One slice, read back; run once more when the slicer process crashed."""
+    outcome = run_slicer(command, args, folder, timeout)
+    first = None
+    if crashed(outcome):
+        errors = Path(outcome["folder"]) / "stderr.txt"
+        try:
+            text = errors.read_text(encoding="utf-8", errors="replace")[-2000:] if errors.is_file() else None
+        except OSError:
+            text = None
+        first = {"exit_code": outcome["exit_code"], "stderr": text}
+        outcome = run_slicer(command, args, folder, timeout)
+    run = read_run(outcome, export_name)
+    if first:
+        run.update(attempts=2, first_failure=first)
+        if crashed(outcome):
+            run["error"] = (f"{APP} 異常結束（結束碼 {outcome['exit_code']}，沒有寫出 result.json），"
+                            f"重試一次後仍然失敗")
+        elif not run["ok"]:
+            run["error"] = f"{run['error']}（第一次執行時 {APP} 異常結束，結束碼 {first['exit_code']}）"
+    return run
+
+
+def retry_note(kind, run):
+    """A part warning for a run that only succeeded on its second attempt."""
+    if run and run["ok"] and run["first_failure"]:
+        return (f"{RUN_TEXT[kind]}第一次執行時 {APP} 異常結束（結束碼 {run['first_failure']['exit_code']}），"
+                f"重試後成功")
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Checks
 
@@ -574,6 +661,115 @@ def cad_convert(step, stl, tolerance=None):
 
 
 # ---------------------------------------------------------------------------
+# Closed meshes
+
+
+def mesh_label(check):
+    if check["role"] == "sliced":
+        return "切片用的網格"
+    return f"{print_settings.format_number(check['tolerance_mm'])} mm 的網格"
+
+
+def mesh_check(mesh, role, tolerance):
+    """measure_mesh's findings on one STL that matter for printing; closed means no open edges."""
+    data = measure_mesh.measure(Path(mesh))
+    return {"role": role, "tolerance_mm": tolerance, "file": str(mesh), "triangles": data["triangles"],
+            "shells": data["solid_count"], "size_mm": data["bounds"]["size"],
+            "open_edges": data["open_edges"], "open_edges_bounds": data["open_edges_bounds"],
+            "degenerate_triangles": data["degenerate_triangles"],
+            "nonmanifold_edges": data["nonmanifold_edges"],
+            "winding_consistent": data["winding_consistent"], "closed": data["watertight"]}
+
+
+def check_meshes(mesh, step, tolerance, converter, fine_folder, stem):
+    """Check the STL that will be sliced and, for a STEP source, one meshed at 0.01 mm.
+
+    `step` is the STEP `mesh` was converted from with `tolerance`, or None for an STL given as is.
+    Returns (checks, closed, warnings): closed is None when no mesh could be read. Only open edges
+    make a mesh not closed; inconsistent winding and degenerate triangles are warnings.
+    """
+    checks, warnings = [], []
+    try:
+        checks.append(mesh_check(mesh, "sliced", tolerance if step is not None else None))
+    except (measure_mesh.MeshError, OSError, ValueError) as error:
+        warnings.append(f"{MESH_NOT_CHECKED}：無法讀取網格（{error}）")
+    if step is not None and (tolerance is None or tolerance > FINE_CHECK_TOLERANCE_MM + 1e-12):
+        fine = Path(fine_folder) / f"{stem}_{print_settings.format_number(FINE_CHECK_TOLERANCE_MM)}.stl"
+        try:
+            fine.parent.mkdir(parents=True, exist_ok=True)
+            clear_path(fine)
+            converter(step, fine, FINE_CHECK_TOLERANCE_MM)
+            checks.append(mesh_check(fine, "fine", FINE_CHECK_TOLERANCE_MM))
+        except (ConversionError, OutputBusy, measure_mesh.MeshError, OSError, ValueError) as error:
+            warnings.append(f"{print_settings.format_number(FINE_CHECK_TOLERANCE_MM)} mm 的細網格未檢查：{error}")
+    for check in checks:
+        if not check["winding_consistent"]:
+            warnings.append(f"{mesh_label(check)}的三角形繞向不一致")
+        if check["degenerate_triangles"]:
+            warnings.append(f"{mesh_label(check)}有 {check['degenerate_triangles']} 個退化三角形")
+    closed = all(check["closed"] for check in checks) if checks else None
+    return checks, closed, warnings
+
+
+def span(low, high):
+    return f"{low:.1f}".rstrip("0").rstrip(".") + "–" + f"{high:.1f}".rstrip("0").rstrip(".")
+
+
+def mesh_text(checks, closed):
+    """One line on the closed-mesh check, e.g. for the summary's 網格 row."""
+    if not checks:
+        return "未檢查"
+    if closed:
+        labels = [mesh_label(c) for c in checks]
+        # A space before a label that starts with a number: 切片用的網格與 0.01 mm 的網格.
+        return "封閉（" + labels[0] + "".join("與" + (" " if l[0].isascii() else "") + l for l in labels[1:]) + "）"
+    parts, located = [], False
+    for check in checks:
+        if check["closed"]:
+            parts.append(f"{mesh_label(check)}封閉")
+            continue
+        text = f"{mesh_label(check)} {check['open_edges']} 條破邊"
+        box = check["open_edges_bounds"]
+        if box and not located:
+            located = True
+            text += "，位於 " + "、".join(f"{axis} {span(box['min'][i], box['max'][i])}" for i, axis in enumerate("xyz"))
+        parts.append(text)
+    return "不封閉：" + "；".join(parts)
+
+
+def prepare_mesh(part, output, tolerance, converter):
+    """Find the part's input, convert a STEP and check the meshes; needs no slicer."""
+    path = Path(part["input_path"])
+    suffix = path.suffix.lower()
+
+    def no_mesh(reason):
+        part["mesh_error"] = reason
+        part["warnings"].append(f"{MESH_NOT_CHECKED}：{reason}")
+
+    if not path.is_file():
+        return no_mesh(f"找不到輸入檔 {path}")
+    if suffix not in (".step", ".stp", ".stl", ".3mf"):
+        return no_mesh(f"只接受 STEP、STL 或 3MF，不是 {path.suffix or '沒有副檔名'}")
+    mesh, step = path, None
+    if suffix in (".step", ".stp"):
+        mesh, step = output / f"{part['stem']}.stl", path
+        try:
+            clear_path(mesh)
+            converter(path, mesh, tolerance)
+        except (ConversionError, OutputBusy) as error:
+            return no_mesh(str(error))
+    part["mesh"] = str(mesh)
+    if mesh.suffix.lower() != ".stl":
+        part["warnings"].append(f"{MESH_NOT_CHECKED}：3MF 輸入不檢查")
+        return
+    checks, closed, warnings = check_meshes(mesh, step, tolerance, converter, output / "mesh-check", part["stem"])
+    part.update(mesh_checks=checks, mesh_closed=closed)
+    part["warnings"].extend(warnings)
+    if closed is False:
+        part["warnings"].append(MESH_OPEN_WARNING)
+
+
+# ---------------------------------------------------------------------------
 # One report
 
 
@@ -602,7 +798,8 @@ def unique_stem(path, used):
 def new_part(given, path):
     return {"input": given, "input_path": str(path), "mesh": None, "status": None, "reason": None,
             "summary": None, "runs": {"configured": None, "supported": None}, "settings_read_back": [],
-            "trust_issues": [], "warnings": [], "slice_check_3mf": None}
+            "trust_issues": [], "warnings": [], "slice_check_3mf": None,
+            "mesh_error": None, "mesh_checks": [], "mesh_closed": None}
 
 
 def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=None, no_project=False,
@@ -632,7 +829,7 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
            "app": APP, "app_version": None, "executable": None, "output": str(output),
            "settings_route": None, "project": None, "presets": None, "material": None,
            "material_source": None, "overrides": [], "print_requirements": requirements,
-           "requirements_met": None, "warnings": [], "parts": []}
+           "requirements_met": None, "mesh_closed": None, "warnings": [], "parts": []}
     parts, used = [], set()
     for given in files:
         path = (cwd / given).resolve()
@@ -640,10 +837,18 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
         part["stem"] = unique_stem(path, used)
         parts.append(part)
     doc["parts"] = parts
+    # Meshes first: whether they are closed is a question about the geometry, not the slicer.
+    for part in parts:
+        prepare_mesh(part, output, tolerance, converter)
 
     def skip_all(reason):
         for part in parts:
-            part.update(status="skipped", reason=reason)
+            if part["mesh_error"]:
+                # Its input could not be read or converted: that is so with or without a slicer,
+                # and "skipped" would hide that its mesh was never checked.
+                part.update(status="failed", reason=part["mesh_error"])
+            else:
+                part.update(status="skipped", reason=reason)
         return finish(doc, output)
 
     # Which slicer.
@@ -731,38 +936,19 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
 
     for part in parts:
         slice_part(part, doc, command, base_args, lead_files, overrides, expected, flats, sources, book,
-                   output, timeout, tolerance, converter)
+                   output, timeout)
     return finish(doc, output)
 
 
 def slice_part(part, doc, command, base_args, lead_files, overrides, expected, flats, sources, book,
-               output, timeout, tolerance, converter):
-    path = Path(part["input_path"])
-    suffix = path.suffix.lower()
+               output, timeout):
     part.update(material=doc["material"], material_source=doc["material_source"], overrides=doc["overrides"])
-    if not path.is_file():
-        part.update(status="failed", reason=f"找不到輸入檔 {path}")
+    if part["mesh_error"]:
+        part.update(status="failed", reason=part["mesh_error"])
         return
-    if suffix not in (".step", ".stp", ".stl", ".3mf"):
-        part.update(status="failed", reason=f"只接受 STEP、STL 或 3MF，不是 {path.suffix or '沒有副檔名'}")
-        return
-    mesh = path
-    if suffix in (".step", ".stp"):
-        mesh = output / f"{part['stem']}.stl"
-        if mesh.exists():
-            mesh.unlink()
-        try:
-            converter(path, mesh, tolerance)
-        except ConversionError as error:
-            part.update(status="failed", reason=str(error))
-            return
-    part["mesh"] = str(mesh)
-    mesh_height = None
-    if mesh.suffix.lower() == ".stl":
-        try:
-            mesh_height = measure_mesh.measure(mesh)["bounds"]["size"][2]
-        except (measure_mesh.MeshError, OSError, ValueError) as error:
-            part["warnings"].append(f"無法讀取網格的外框：{error}")
+    mesh = Path(part["mesh"])
+    sliced_mesh = next((c for c in part["mesh_checks"] if c["role"] == "sliced"), None)
+    mesh_height = sliced_mesh["size_mm"][2] if sliced_mesh else None
 
     export_name = f"{part['stem']}.gcode.3mf"
     # Project route: the project first, the new mesh second (the reverse order returns -4).
@@ -775,20 +961,30 @@ def slice_part(part, doc, command, base_args, lead_files, overrides, expected, f
     def folder_of(extra):
         return output / "runs" / part["stem"] / ("supported" if extra else "configured")
 
-    configured = read_run(run_slicer(command, args_for([]), folder_of([]), timeout), export_name)
+    configured = slice_run(command, args_for([]), folder_of([]), timeout, export_name)
     part["runs"]["configured"] = configured
     if not configured["ok"]:
         part.update(status="failed", reason=configured["error"])
         return
+    if retry_note("configured", configured):
+        part["warnings"].append(retry_note("configured", configured))
     check = output / f"{part['stem']}_slice-check.gcode.3mf"
-    shutil.copyfile(configured["sliced_3mf"], check)
-    part["slice_check_3mf"] = str(check)
+    try:
+        clear_path(check)
+        shutil.copyfile(configured["sliced_3mf"], check)
+        part["slice_check_3mf"] = str(check)
+    except (OutputBusy, OSError) as error:
+        # The slice itself is fine: keep its figures and point at the file in the run folder.
+        part["slice_check_3mf"] = configured["sliced_3mf"]
+        part["warnings"].append(f"無法寫入 {check.name}（{error}）；這次的切片檔在 {configured['sliced_3mf']}")
 
     supported = None
     if first(configured["settings"].get("enable_support")) not in ("1", "true"):
         extra = ["--enable-support=1"]
-        supported = read_run(run_slicer(command, args_for(extra), folder_of(extra), timeout), export_name)
+        supported = slice_run(command, args_for(extra), folder_of(extra), timeout, export_name)
         part["runs"]["supported"] = supported
+        if retry_note("supported", supported):
+            part["warnings"].append(retry_note("supported", supported))
 
     issues = trust_issues(configured, expected, book)
     if supported and supported["ok"]:
@@ -965,6 +1161,11 @@ def finish(doc, output):
     doc["exit_code"] = EXIT_CODES[doc["status"]]
     if doc["status"] == "ok" and doc["requirements_met"] is False:
         doc["exit_code"] = REQUIREMENTS_NOT_MET
+    checked = [part["mesh_closed"] for part in doc["parts"]]
+    doc["mesh_closed"] = False if False in checked else (True if True in checked else None)
+    if doc["mesh_closed"] is False:
+        # The one result that means "do not deliver this as it is": it comes before the others.
+        doc["exit_code"] = MESH_NOT_CLOSED
     doc["app_version"] = next((p.get("app_version") for p in doc["parts"] if p.get("app_version")), None)
     path = Path(output) / REPORT_NAME
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2, default=list) + "\n", encoding="utf-8")
@@ -997,6 +1198,7 @@ def format_text(doc, other_material=None):
         lines.append(f"  {Path(part['input']).name}  [{part['status']}]")
         if part["reason"]:
             row("原因", part["reason"])
+        row("網格", mesh_text(part["mesh_checks"], part["mesh_closed"]))
         summary = part.get("summary")
         if summary:
             needs = summary["needs_support"]
@@ -1047,6 +1249,8 @@ def format_text(doc, other_material=None):
     if doc.get("print_requirements") is None:
         lines.append("列印要求：未設定，只列數字。")
     lines.extend("提醒：" + message for message in doc["warnings"])
+    if doc.get("mesh_closed") is False:
+        lines.append("網格不封閉：通常是零厚度的薄邊或相切的面造成，請修正幾何後重新匯出。")
     lines.append(f"報告：{doc.get('report_file')}")
     return "\n".join(lines)
 
@@ -1078,8 +1282,11 @@ def main(argv=None, root=ROOT, dirs=None, command=None, converter=cad_convert):
         doc = report(args.model, args.files, args.output, root=root, filament=args.filament, project=args.project,
                      no_project=args.no_project, timeout=args.timeout, slicer=args.slicer,
                      tolerance=args.tolerance, dirs=dirs, command=command, converter=converter)
-    except (SettingsError, OSError) as error:
+    except SettingsError as error:
         print(f"slice_report: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"slice_report: 無法寫入輸出資料夾或報告：{error}", file=sys.stderr)
         return 1
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")

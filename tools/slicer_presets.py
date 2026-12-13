@@ -463,6 +463,82 @@ def choose(config_dir, model_json=None, root=ROOT, filament=None, dirs=None, rem
     return result
 
 
+def check_layer_height(config_dir, model_json=None, root=ROOT, dirs=None, project=None, no_project=False,
+                       device_name=None):
+    """The layer height this slice would use, for the printability check. Never writes the record.
+
+    Order, as slice_report.py slices: the model's slicer_overrides.layer_height, the settings
+    layers' layer_height_mm, the Bambu Studio project, then the process preset choose() picks.
+    """
+    config_dir = Path(config_dir)
+    result = {"mm": None, "origin": None, "source": None, "note": None}
+    notes, warnings = [], []
+
+    def done():
+        if notes:
+            result["note"] = "；".join(notes)
+        if warnings:
+            result["warnings"] = warnings
+        return result
+
+    model = printers.read_json(model_json, root) if model_json else {}
+    where = printers.show_path(model_json, root) if model_json else None
+    overrides = model.get("slicer_overrides")
+    override = print_checks.positive(overrides.get("layer_height")) if isinstance(overrides, dict) else None
+    settings = print_settings.resolve(config_dir, model_json, root, device_name=device_name, no_project=True)
+    setting = settings["effective"].get("layer_height_mm")
+    if override is not None:
+        result.update(mm=override, origin="slicer_override",
+                      source=f"模型覆寫 slicer_overrides.layer_height（{where}）")
+        if setting is not None and abs(float(setting) - override) > 1e-9:
+            warnings.append(f"slicer_overrides.layer_height 是 {print_settings.format_number(override)} mm，"
+                            f"{settings['sources']['layer_height_mm']} 的 layer_height_mm 是 "
+                            f"{print_settings.format_number(setting)} mm；切片以 slicer_overrides 為準。")
+        return done()
+    if setting is not None:
+        result.update(mm=float(setting), origin="setting", source=settings["sources"]["layer_height_mm"])
+        return done()
+
+    book = printers.catalog(config_dir) if (config_dir / "printer-catalog.json").is_file() else {"models": {}}
+    model_dir = Path(model_json).parent if model_json else None
+    candidates = print_settings.printer_projects(model_dir, project) if model_dir and not no_project else []
+    if len(candidates) > 1:
+        notes.append("有多個 Bambu Studio 專案檔，選定專案檔後才能決定層高")
+        return done()
+    if candidates:
+        inspected = print_checks.inspect_project(model_dir / candidates[0], book)
+        if "error" in inspected:
+            notes.append(f"專案檔 {candidates[0]} 無法讀取（{inspected['error']}）")
+        elif inspected.get("layer_height_mm") is None:
+            notes.append(f"專案檔 {candidates[0]} 沒有可用的 layer_height")
+        else:
+            result.update(mm=inspected["layer_height_mm"], origin="project", source=f"專案檔 {candidates[0]}")
+            return done()
+
+    bound = model.get("printer_profile") if model_json else printers.local_settings(config_dir).get("default_printer")
+    if device_name and device_name != bound:
+        notes.append(f"臨時設備 {device_name} 的層高待確認")
+        return done()
+    dirs = studio_dirs() if dirs is None else dirs
+    if not dirs.get("config") and not dirs.get("install"):
+        notes.append(f"找不到 {APP} 的設定資料夾，無法讀取列印設定檔的層高")
+        return done()
+    try:
+        choice = choose(config_dir, model_json, root, dirs=dirs, remember=False)
+        if not choice["process"]:
+            raise SettingsError(choice["reason"] or "無法決定列印設定檔")
+        value = flatten("process", choice["process"], dirs).get("layer_height")
+    except SettingsError as error:
+        notes.append(f"無法讀取列印設定檔的層高：{str(error).rstrip('。')}")
+        return done()
+    mm = print_checks.positive((value or [None])[0] if isinstance(value, list) else value)
+    if mm is None:
+        notes.append(f"列印設定檔 {choice['process']} 沒有可用的 layer_height")
+        return done()
+    result.update(mm=mm, origin="preset", source=f"列印設定檔 {choice['process']}（{choice['sources']['process']}）")
+    return done()
+
+
 def flatten_or_empty(name, dirs):
     try:
         return flatten("filament", name, dirs)

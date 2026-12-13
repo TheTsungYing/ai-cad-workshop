@@ -192,11 +192,19 @@ class MeasureMeshTest(unittest.TestCase):
         self.assertFalse(data["watertight"])
         self.assertEqual((data["open_edges"], data["nonmanifold_edges"]), (3, 1))
         self.assertIsNone(data["volume_mm3"])
+        # Where to look for the hole: the box around the open edges (the fin's two free edges and the
+        # box edge it hangs on).
+        self.assertEqual(data["open_edges_bounds"],
+                         {"min": [0.0, -5.0, 0.0], "max": [30.0, 0.0, 0.0], "size": [30.0, 5.0, 0.0]})
+        text = self.run_tool(self.folder / "fin.stl").stdout
+        self.assertIn("Open edges lie within min (0.000, -5.000, 0.000) max (30.000, 0.000, 0.000)", text)
 
     def test_closed_box_has_no_shared_or_open_edges(self):
         data = self.measure(write_binary(self.folder / "plain.stl", box((30, 20, 4))))
         self.assertEqual((data["open_edges"], data["nonmanifold_edges"]), (0, 0))
         self.assertEqual(data["solids"][0]["nonmanifold_edges"], 0)
+        self.assertIsNone(data["open_edges_bounds"])
+        self.assertNotIn("Open edges", self.run_tool(self.folder / "plain.stl").stdout)
 
     def test_one_flipped_triangle(self):
         triangles = box((30, 20, 4))

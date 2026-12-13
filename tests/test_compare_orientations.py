@@ -274,6 +274,11 @@ class CompareTest(Workshop):
         self.assertEqual((path, kind, folder), (stl.resolve(), "stl", self.out))
         self.assertEqual(flags[:2], ["--nozzle", "0.4"])
         self.assertIn("--build-volume", flags)
+        # And with the layer height of the process preset the slices use.
+        self.assertEqual(flags[2:4], ["--layer-height", "0.2"])
+        self.assertEqual(saved["cad_flags"], flags)
+        self.assertEqual((saved["check_layer_height"]["mm"], saved["check_layer_height"]["origin"]), (0.2, "preset"))
+        self.assertEqual((saved["mesh_closed"], [c["role"] for c in saved["source_mesh_checks"]]), (True, ["sliced"]))
 
     def test_failed_requirement_goes_last(self):
         self.model(print_requirements={"max_time_min": 16})
@@ -389,6 +394,86 @@ class CompareTest(Workshop):
         self.assertEqual(calls, [(step.resolve(), self.out / "meshes" / "body_source.stl", 0.01)])
         self.assertEqual(self.calls[0][1], "step")
         self.assertEqual(self.rows(doc)[2]["mesh_size_mm"], [10, 12, 10])
+        # At cad's default tolerance a second, finer mesh is made for the closed-mesh check only.
+        del calls[:]
+        doc = self.compare(step, converter=converts)
+        self.assertEqual([(dst, tolerance) for _, dst, tolerance in calls],
+                         [(self.out / "meshes" / "body_source.stl", None),
+                          (self.out / "mesh-check" / "body_0.01.stl", 0.01)])
+        self.assertEqual([(c["role"], c["closed"]) for c in doc["source_mesh_checks"]],
+                         [("sliced", True), ("fine", True)])
+        self.assertEqual((doc["exit_code"], doc["mesh_closed"]), (0, True))
+
+    def test_explicit_layer_height_setting_is_used_for_the_candidates(self):
+        self.legacy(layer_height_mm=0.16)
+        self.compare(self.stl("cube.stl"))
+        flags = self.calls[0][2]
+        self.assertEqual(flags[flags.index("--layer-height") + 1], "0.16")
+
+
+class MeshAndOutputTest(Workshop):
+    def test_open_source_mesh_is_compared_and_exits_5(self):
+        mesh = base.holed_stl(self.parts / "cube.stl")
+        code, out, _ = self.run_cli("part", mesh, "--output", self.out)
+        self.assertEqual(code, co.EXIT_MESH)
+        saved = json.loads((self.out / co.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved["exit_code"], saved["mesh_closed"]), ("done", 5, False))
+        self.assertEqual(len(saved["ranking"]), 4)
+        self.assertEqual(saved["source_mesh_checks"][0]["open_edges"], 3)
+        lines = out.splitlines()
+        self.assertIn("來源網格不封閉：切片用的網格 3 條破邊，位於 x 0–10、y 0–10、z 10–10。比較結果僅供參考", lines[1])
+        # Said once above the table, not once per orientation.
+        self.assertEqual(out.count(sr.MESH_OPEN_WARNING), 0)
+        self.assertFalse(any(sr.MESH_OPEN_WARNING in w for row in saved["orientations"] for w in row["warnings"]))
+        self.assertEqual(saved["warnings"].count("切片用的網格有 1 個退化三角形"), 0)
+        # The turned meshes keep the hole.
+        self.assertEqual(measure_mesh.measure(self.out / "meshes" / "02-a.stl")["open_edges"], 3)
+
+    def test_hole_only_in_the_fine_mesh_exits_5(self):
+        step = self.write(self.parts / "body.step", "ISO-10303-21;")
+
+        def converts(src, dst, tolerance):
+            (base.holed_stl if tolerance == sr.FINE_CHECK_TOLERANCE_MM else base.box_stl)(Path(dst))
+
+        doc = self.compare(step, converter=converts)
+        self.assertEqual((doc["status"], doc["exit_code"], doc["mesh_closed"]), ("done", 5, False))
+        self.assertIn("切片用的網格封閉；0.01 mm 的網格 3 條破邊", co.format_text(doc))
+
+    def test_mesh_findings_are_listed_once(self):
+        triangles = base.box_triangles()
+        a, b, _ = triangles[0]
+        mesh = base.write_stl(self.parts / "cube.stl", triangles + [[a, a, b]])
+        code, out, _ = self.run_cli("part", mesh, "--output", self.out)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("退化三角形"), 1)
+
+    def test_busy_meshes_folder_fails_with_a_report(self):
+        from unittest import mock
+        mesh = self.stl("cube.stl")
+        self.assertEqual(self.compare(mesh)["exit_code"], 0)
+        folder = self.out / "meshes"
+
+        def rmtree(path, *args, **kwargs):
+            raise PermissionError(32, "程序無法存取檔案，因為檔案正由另一個程序使用。", str(path))
+
+        with mock.patch.object(sr.shutil, "rmtree", rmtree), mock.patch.object(sr.time, "sleep", lambda s: None):
+            code, out, err = self.run_cli("part", mesh, "--output", self.out)
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"無法清除上一次的輸出 {folder}", out)
+        self.assertIn("--output", out)
+        saved = json.loads((self.out / co.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved["exit_code"]), ("failed", 1))
+        self.assertIn("正由另一個程序使用", saved["reason"])
+
+    def test_retried_crash_is_noted_on_its_row(self):
+        self.plan(o1=("ok", 900), o2=("crash", 800), o3=("ok", 1000), o4=("dead", 900))
+        code, out, _ = self.run_cli("part", self.stl("cube.stl"), "--output", self.out)
+        self.assertEqual(code, 0)
+        saved = json.loads((self.out / co.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(saved["ranking"], [2, 1, 3])
+        self.assertEqual(saved["excluded"], [4])
+        self.assertIn("重試後成功", out)
+        self.assertIn("重試一次後仍然失敗", out)
 
 
 class ExitCodeTest(Workshop):

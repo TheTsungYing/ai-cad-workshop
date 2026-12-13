@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 from tools import slicer_presets as sp
 
@@ -463,6 +464,117 @@ class SlicerPresetsTest(unittest.TestCase):
         self.assertEqual(filament["filament_density"], ["1.24"])
         with self.assertRaises(sp.SettingsError):
             sp.write_presets({"status": "undecided", "reason": "x"}, out, self.dirs)
+
+    # -- layer height for the printability check --------------------------
+
+    def layer(self, model_json=None, **kwargs):
+        kwargs.setdefault("dirs", self.dirs)
+        return sp.check_layer_height(self.config, model_json, self.root, **kwargs)
+
+    def layer_model(self, overrides=None, slicer_overrides=None, printer_profile=None):
+        model = self.model(overrides or {}, printer_profile)
+        if slicer_overrides is not None:
+            data = json.loads(model.read_text(encoding="utf-8"))
+            data["slicer_overrides"] = slicer_overrides
+            self.write(model, data)
+        return model
+
+    def project(self, model, name, layer="0.16"):
+        path = model.parent / "releases" / "r001" / "bambu" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with ZipFile(path, "w") as z:
+            z.writestr("Metadata/project_settings.config", json.dumps(
+                {"printer_model": "Bambu Lab A1", "nozzle_diameter": ["0.4"], "layer_height": layer}))
+        return path
+
+    def test_layer_from_factory_preset_never_writes(self):
+        self.legacy()
+        self.conf()
+        before = self.local.read_bytes()
+        result = self.layer()
+        self.assertEqual((result["mm"], result["origin"]), (0.2, "preset"))
+        self.assertEqual(result["source"], f"列印設定檔 {A1_PROCESS}（{sp.CURRENT}）")
+        self.assertIsNone(result["note"])
+        self.assertNotIn("warnings", result)
+        self.assertEqual(self.local.read_bytes(), before)
+        self.write(self.studio / "BambuStudio.conf", "")
+        self.assertEqual(self.layer()["source"], f"列印設定檔 {A1_PROCESS}（{sp.FACTORY}）")
+        self.assertEqual(self.local.read_bytes(), before)
+
+    def test_layer_from_recorded_process_preset(self):
+        self.preset("process", "Fine", inherits="fdm_process_common", layer_height="0.12")
+        self.legacy()
+        data = self.stored()
+        data["slicer_presets"] = {"machine": A1, "process": "Fine", "filaments": {}}
+        self.write(self.local, data)
+        result = self.layer()
+        self.assertEqual((result["mm"], result["source"]), (0.12, f"列印設定檔 Fine（{sp.RECORD}）"))
+
+    def test_layer_order(self):
+        self.legacy()
+        model = self.layer_model()
+        self.project(model, "a1.3mf")
+        result = self.layer(model)
+        self.assertEqual((result["mm"], result["origin"], result["source"]),
+                         (0.16, "project", "專案檔 releases/r001/bambu/a1.3mf"))
+        self.assertEqual(self.layer(model, no_project=True)["origin"], "preset")
+        model = self.layer_model({"layer_height_mm": 0.24})
+        result = self.layer(model)
+        self.assertEqual((result["mm"], result["origin"], result["source"]),
+                         (0.24, "setting", "models/part/model.json"))
+        model = self.layer_model({"layer_height_mm": 0.24}, {"layer_height": "0.08"})
+        result = self.layer(model)
+        self.assertEqual((result["mm"], result["origin"]), (0.08, "slicer_override"))
+        self.assertIn("slicer_overrides.layer_height", result["source"])
+        self.assertIn("models/part/model.json", result["source"])
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("slicer_overrides", result["warnings"][0])
+        model = self.layer_model({"layer_height_mm": 0.08}, {"layer_height": 0.08})
+        self.assertNotIn("warnings", self.layer(model))
+        model = self.layer_model({}, ["layer_height", 0.08])  # unusable shape: skipped here
+        self.assertEqual(self.layer(model)["origin"], "project")
+
+    def test_layer_unknown_with_reason(self):
+        self.legacy()
+        model = self.layer_model()
+        self.project(model, "a.3mf")
+        self.project(model, "b.3mf")
+        result = self.layer(model)
+        self.assertIsNone(result["mm"])
+        self.assertIsNone(result["origin"])
+        self.assertIn("選定專案檔後", result["note"])
+        self.assertEqual(self.layer(model, project="releases/r001/bambu/b.3mf")["origin"], "project")
+
+        empty = {"config": None, "install": None, "executable": None}
+        result = self.layer(dirs=empty)
+        self.assertIsNone(result["mm"])
+        self.assertIn("設定資料夾", result["note"])
+
+        data = self.stored()
+        data["slicer_presets"] = {"machine": A1, "process": "Gone preset", "filaments": {}}
+        self.write(self.local, data)
+        result = self.layer()
+        self.assertIsNone(result["mm"])
+        self.assertIn("Gone preset", result["note"])
+
+    def test_layer_unreadable_project_falls_through_with_note(self):
+        self.legacy()
+        model = self.layer_model()
+        self.write(model.parent / "releases" / "r001" / "bambu" / "broken.3mf", "not a zip")
+        result = self.layer(model)
+        self.assertEqual((result["mm"], result["origin"]), (0.2, "preset"))
+        self.assertIn("broken.3mf", result["note"])
+
+    def test_layer_temporary_device_skips_presets(self):
+        self.write(self.local, {"default_printer": "家用", "printers": {
+            "家用": {"model": "bambu-a1"}, "工作室": {"model": "bambu-a1"}}})
+        model = self.layer_model(printer_profile="家用")
+        self.assertEqual(self.layer(model, device_name="家用")["origin"], "preset")
+        result = self.layer(model, device_name="工作室")
+        self.assertIsNone(result["mm"])
+        self.assertIn("工作室", result["note"])
+        self.project(model, "a1.3mf")
+        self.assertEqual(self.layer(model, device_name="工作室")["origin"], "project")
 
     def test_invalid_record_is_an_error(self):
         self.legacy()

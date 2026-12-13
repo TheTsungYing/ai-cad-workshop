@@ -2,8 +2,10 @@
 
 The unit tests need no Bambu Studio: a fake slicer script reads the argv it is given and writes canned
 result.json, plate_1.gcode and a sliced 3MF. Its behaviour is chosen by the input mesh's name prefix
-(ok_, support_, error_, wrong_, hang_, abs_, tilt_). The integration class runs only when a real Bambu
-Studio with the `Bambu Lab A1 0.4 nozzle` preset is installed.
+(ok_, support_, error_, wrong_, hang_, abs_, tilt_, crash_, dead_). crash_ dies without a result.json
+the first time it is run for a mesh, dead_ every time. Each run adds a line to calls.log beside the
+script. The integration class runs only when a real Bambu Studio with the `Bambu Lab A1 0.4 nozzle`
+preset is installed.
 """
 
 import contextlib
@@ -72,6 +74,13 @@ cfg.update(overrides)
 mesh = Path(files[-1])
 mode = mesh.stem.split("_")[0]
 out = Path(opts["outputdir"])
+with Path(__file__).with_name("calls.log").open("a", encoding="utf-8") as log:
+    log.write(mesh.name + "\n")
+marker = mesh.with_name(mesh.name + ".crashed")
+if mode == "dead" or (mode == "crash" and not marker.exists()):
+    marker.write_text("x")
+    sys.stderr.write("access violation\n")
+    sys.exit(7)
 if mode == "hang":
     time.sleep(60)
 if mode == "error":
@@ -133,13 +142,22 @@ with zipfile.ZipFile(out / opts["export-3mf"], "w") as sliced:
 '''
 
 
-def box_stl(path, size=(10, 10, 10)):
-    """An ASCII STL box; the fake slicer reads only its Z extent."""
+def box_triangles(size=(10, 10, 10)):
     x, y, z = size
     corners = [(a, b, c) for a in (0, x) for b in (0, y) for c in (0, z)]
     faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
              (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
-    return write_stl(path, [[corners[i] for i in face] for face in faces])
+    return [[corners[i] for i in face] for face in faces]
+
+
+def box_stl(path, size=(10, 10, 10)):
+    """An ASCII STL box; the fake slicer reads only its Z extent."""
+    return write_stl(path, box_triangles(size))
+
+
+def holed_stl(path, size=(10, 10, 10)):
+    """A box with its last triangle left out: three open edges around the hole in its top face."""
+    return write_stl(path, box_triangles(size)[:-1])
 
 
 def write_stl(path, triangles):
@@ -257,6 +275,11 @@ class Workshop(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = sr.main([str(a) for a in argv], root=self.root, **kwargs)
         return code, out.getvalue(), err.getvalue()
+
+    def slicer_calls(self):
+        """The mesh names the fake slicer was run for, in order."""
+        log = self.base / "calls.log"
+        return log.read_text(encoding="utf-8").split() if log.is_file() else []
 
 
 class ParseTest(unittest.TestCase):
@@ -519,6 +542,21 @@ class FakeSliceTest(Workshop):
         doc = self.report(self.stl("ok_x.stl"), project="releases/r001/bambu/A1.3mf")
         self.assertEqual(doc["settings_route"], "project")
 
+    def test_project_layer_height_is_not_overridden_by_the_preset(self):
+        # The printability check derives a layer height from the process preset (0.2 here) when
+        # none is set. That value must never reach a slice: the project's own 0.16 is sliced.
+        self.project(layer_height="0.16")
+        self.assertEqual(sp.check_layer_height(self.config, self.model_dir / "model.json", self.root,
+                                               dirs=self.dirs, no_project=True)["mm"], 0.2)
+        doc = self.report(self.stl("ok_x.stl"))
+        self.assertEqual(doc["settings_route"], "project")
+        part = doc["parts"][0]
+        self.assertEqual(part["status"], "ok", part["reason"])
+        self.assertFalse(any(a.startswith("--layer-height") for a in part["runs"]["configured"]["argv"]))
+        self.assertEqual(doc["overrides"], [])
+        rows = {r["key"]: (r["value"], r["source"]) for r in part["settings_read_back"]}
+        self.assertEqual(rows["layer_height"], ("0.16", sr.PROJECT))
+
     def test_project_with_other_machine_is_untrusted_and_material_warns(self):
         self.project(printer_model="Bambu Lab P1S", printer_settings_id="Bambu Lab P1S 0.4 nozzle",
                      filament_type=["PETG"])
@@ -640,6 +678,302 @@ class FakeSliceTest(Workshop):
         self.assertIn(f"設定            {A1} / {A1_PROCESS} / Bambu PLA Basic @BBL A1 [{sp.FACTORY}]", out)
         code, out, _ = self.cli("part", self.stl("ok_x.stl"), "--output", self.out, "--json")
         self.assertEqual(json.loads(out)["status"], "ok")
+
+
+class MeshCheckTest(Workshop):
+    """Whether the meshes are closed: checked before slicing, reported with exit code 5."""
+
+    def converter(self, coarse=box_stl, fine=box_stl, calls=None):
+        def convert(src, dst, tolerance):
+            if calls is not None:
+                calls.append((Path(dst), tolerance))
+            (fine if tolerance == sr.FINE_CHECK_TOLERANCE_MM else coarse)(Path(dst))
+        return convert
+
+    def test_open_mesh_is_still_sliced_and_exits_5(self):
+        mesh = holed_stl(self.parts / "ok_holed.stl")
+        code, out, _ = self.cli("part", mesh, "--output", self.out)
+        self.assertEqual(code, sr.MESH_NOT_CLOSED)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        part = saved["parts"][0]
+        self.assertEqual((saved["status"], saved["exit_code"], saved["mesh_closed"]), ("ok", 5, False))
+        self.assertEqual((part["status"], part["mesh_closed"]), ("ok", False))
+        self.assertGreater(part["summary"]["total_g"], 0)
+        check, = part["mesh_checks"]
+        self.assertEqual((check["role"], check["tolerance_mm"], check["open_edges"], check["closed"]),
+                         ("sliced", None, 3, False))
+        self.assertEqual((check["open_edges_bounds"]["min"], check["open_edges_bounds"]["max"]),
+                         ([0, 0, 10], [10, 10, 10]))
+        self.assertIn(sr.MESH_OPEN_WARNING, part["warnings"])
+        self.assertIn("網格            不封閉：切片用的網格 3 條破邊，位於 x 0–10、y 0–10、z 10–10", out)
+        self.assertIn("網格不封閉：通常是零厚度的薄邊", out)
+
+    def test_closed_stl_is_checked_once(self):
+        code, out, _ = self.cli("part", self.stl("ok_cube.stl"), "--output", self.out)
+        self.assertEqual(code, 0)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertIs(saved["mesh_closed"], True)
+        self.assertEqual([c["role"] for c in saved["parts"][0]["mesh_checks"]], ["sliced"])
+        self.assertIn("網格            封閉（切片用的網格）", out)
+        self.assertNotIn("網格不封閉", out)
+        self.assertFalse((self.out / "mesh-check").exists())
+
+    def test_step_is_also_checked_at_a_fine_tolerance(self):
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+        calls = []
+        doc = self.report(step, converter=self.converter(calls=calls))
+        fine = self.out / "mesh-check" / "ok_body_0.01.stl"
+        self.assertEqual(calls, [(self.out / "ok_body.stl", None), (fine, 0.01)])
+        part = doc["parts"][0]
+        self.assertEqual([(c["role"], c["tolerance_mm"], c["closed"]) for c in part["mesh_checks"]],
+                         [("sliced", None, True), ("fine", 0.01, True)])
+        self.assertEqual((doc["exit_code"], doc["mesh_closed"]), (0, True))
+        # Only the mesh made at the slicing tolerance is sliced.
+        self.assertEqual(part["runs"]["configured"]["argv"][-1], str(self.out / "ok_body.stl"))
+        self.assertIn("封閉（切片用的網格與 0.01 mm 的網格）", sr.format_text(doc))
+
+    def test_hole_only_in_the_fine_mesh_exits_5(self):
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+        doc = self.report(step, converter=self.converter(fine=holed_stl))
+        part = doc["parts"][0]
+        self.assertEqual([c["closed"] for c in part["mesh_checks"]], [True, False])
+        self.assertEqual((part["status"], doc["exit_code"]), ("ok", 5))
+        self.assertIn("不封閉：切片用的網格封閉；0.01 mm 的網格 3 條破邊，位於", sr.format_text(doc))
+
+    def test_fine_mesh_is_not_made_twice(self):
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+        for tolerance in (0.01, 0.005):
+            calls = []
+            doc = self.report(step, converter=self.converter(calls=calls), tolerance=tolerance)
+            self.assertEqual(calls, [(self.out / "ok_body.stl", tolerance)])
+            self.assertEqual([(c["role"], c["tolerance_mm"]) for c in doc["parts"][0]["mesh_checks"]],
+                             [("sliced", tolerance)])
+        calls = []
+        self.report(step, converter=self.converter(calls=calls), tolerance=0.05)
+        self.assertEqual([t for _, t in calls], [0.05, 0.01])
+
+    def test_failed_fine_conversion_only_warns(self):
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+
+        def convert(src, dst, tolerance):
+            if tolerance == sr.FINE_CHECK_TOLERANCE_MM:
+                raise sr.ConversionError("cad step export 失敗")
+            box_stl(Path(dst))
+
+        doc = self.report(step, converter=convert)
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"], doc["mesh_closed"]), ("ok", 0, True))
+        self.assertEqual(len(part["mesh_checks"]), 1)
+        self.assertTrue(any("細網格未檢查" in w and "cad step export 失敗" in w for w in part["warnings"]))
+
+    def test_checked_without_a_slicer(self):
+        code, out, _ = self.cli("part", holed_stl(self.parts / "ok_holed.stl"), self.stl("ok_cube.stl"),
+                                "--output", self.out, command=None)
+        self.assertEqual(code, 5)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual([(p["status"], p["mesh_closed"]) for p in saved["parts"]],
+                         [("skipped", False), ("skipped", True)])
+        self.assertIn("不封閉：切片用的網格 3 條破邊", out)
+        code, out, _ = self.cli("part", self.stl("ok_cube.stl"), "--output", self.out, command=None)
+        self.assertEqual(code, 3)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertIs(saved["mesh_closed"], True)
+        self.assertIn("封閉（切片用的網格）", out)
+
+    def test_exit_5_comes_before_the_other_codes(self):
+        holed = holed_stl(self.parts / "ok_holed.stl")
+        doc = self.report(holed, self.stl("error_x.stl"))
+        self.assertEqual((doc["status"], doc["exit_code"]), ("failed", 5))
+        self.model(print_requirements={"supports": "none"})
+        doc = self.report(holed_stl(self.parts / "support_holed.stl"))
+        self.assertIs(doc["requirements_met"], False)
+        self.assertEqual((doc["status"], doc["exit_code"]), ("ok", 5))
+        doc = self.report(self.stl("support_t.stl"))
+        self.assertEqual(doc["exit_code"], 4)
+
+    def test_3mf_input_is_not_checked(self):
+        project = self.write(self.parts / "ok_part.3mf", "PK")
+        code, _, _ = self.cli("part", project, "--output", self.out, command=None)
+        self.assertEqual(code, 3)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        part = saved["parts"][0]
+        self.assertIsNone(part["mesh_closed"])
+        self.assertIsNone(saved["mesh_closed"])
+        self.assertEqual(part["mesh_checks"], [])
+        self.assertTrue(any(sr.MESH_NOT_CHECKED in w and "3MF" in w for w in part["warnings"]))
+
+    def test_winding_and_degenerate_triangles_only_warn(self):
+        triangles = box_triangles()
+        a, b, c = triangles[0]
+        flipped = write_stl(self.parts / "ok_flipped.stl", [[a, c, b]] + triangles[1:])
+        degenerate = write_stl(self.parts / "ok_degenerate.stl", triangles + [[a, a, b]])
+        doc = self.report(flipped, degenerate)
+        self.assertEqual((doc["exit_code"], doc["mesh_closed"]), (0, True))
+        first, second = doc["parts"]
+        self.assertIs(first["mesh_checks"][0]["winding_consistent"], False)
+        self.assertTrue(any("繞向不一致" in w for w in first["warnings"]))
+        self.assertEqual(second["mesh_checks"][0]["degenerate_triangles"], 1)
+        self.assertTrue(any("1 個退化三角形" in w for w in second["warnings"]))
+        self.assertNotIn(sr.MESH_OPEN_WARNING, first["warnings"] + second["warnings"])
+
+    def test_unreadable_mesh_is_not_checked_but_still_sliced(self):
+        doc = self.report(self.write(self.parts / "ok_empty.stl", "solid part\nendsolid part\n"))
+        part = doc["parts"][0]
+        self.assertIsNone(part["mesh_closed"])
+        self.assertTrue(any(sr.MESH_NOT_CHECKED in w for w in part["warnings"]))
+        self.assertEqual(part["status"], "ok", part["reason"])
+        self.assertIn("網格            未檢查", sr.format_text(doc))
+
+    def test_failed_conversion_shows_when_the_slices_are_skipped(self):
+        # No Bambu Studio and the cad server is down: the part is not just "skipped", its mesh
+        # was never checked and the output says so.
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+
+        def fails(src, dst, tolerance):
+            raise sr.ConversionError("cad 服務沒有在執行，STEP 無法轉成網格")
+
+        code, out, _ = self.cli("part", step, self.stl("ok_cube.stl"), "--output", self.out, command=None,
+                                converter=fails)
+        self.assertEqual(code, 1)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        first, second = saved["parts"]
+        self.assertEqual((first["status"], first["mesh_closed"], first["mesh_checks"]), ("failed", None, []))
+        self.assertIn("cad 服務沒有在執行", first["reason"])
+        self.assertIn(f"{sr.MESH_NOT_CHECKED}：cad 服務沒有在執行，STEP 無法轉成網格", first["warnings"])
+        self.assertEqual((second["status"], second["mesh_closed"]), ("skipped", True))
+        self.assertIn("找不到 Bambu Studio", second["reason"])
+        lines = out.splitlines()
+        self.assertIn("網格            未檢查", lines[lines.index("  ok_body.step  [failed]") + 2])
+        self.assertIn(f"提醒：{sr.MESH_NOT_CHECKED}：cad 服務沒有在執行", out)
+        # With a slicer the same part fails the same way.
+        doc = self.report(step, converter=fails)
+        self.assertEqual((doc["parts"][0]["status"], doc["exit_code"]), ("failed", 1))
+        self.assertIn(sr.MESH_NOT_CHECKED, doc["parts"][0]["warnings"][0])
+
+
+class RetryTest(Workshop):
+    """A slicer process that dies without a result.json is run once more; reported errors are not."""
+
+    def test_crash_then_success(self):
+        doc = self.report(self.stl("crash_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"]), ("ok", 0), part["reason"])
+        configured, supported = part["runs"]["configured"], part["runs"]["supported"]
+        self.assertEqual(configured["attempts"], 2)
+        self.assertEqual(configured["first_failure"]["exit_code"], 7)
+        self.assertIn("access violation", configured["first_failure"]["stderr"])
+        self.assertEqual((supported["attempts"], supported["first_failure"]), (1, None))
+        notes = [w for w in part["warnings"] if "重試後成功" in w]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("照設定那次", notes[0])
+        self.assertIn("結束碼 7", notes[0])
+        self.assertEqual(self.slicer_calls(), ["crash_x.stl"] * 3)
+        self.assertIn("重試後成功", sr.format_text(doc))
+
+    def test_crash_twice_fails(self):
+        doc = self.report(self.stl("dead_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"]), ("failed", 1))
+        self.assertIn("重試一次後仍然失敗", part["reason"])
+        self.assertIn("結束碼 7", part["reason"])
+        self.assertEqual(part["runs"]["configured"]["attempts"], 2)
+        self.assertEqual(self.slicer_calls(), ["dead_x.stl"] * 2)
+
+    def test_reported_error_is_not_retried(self):
+        doc = self.report(self.stl("error_x.stl"))
+        run = doc["parts"][0]["runs"]["configured"]
+        self.assertEqual((run["attempts"], run["first_failure"], run["return_code"]), (1, None, -6))
+        self.assertEqual(self.slicer_calls(), ["error_x.stl"])
+
+    def test_timeout_is_not_retried(self):
+        doc = self.report(self.stl("hang_x.stl"), timeout=1)
+        self.assertEqual(doc["parts"][0]["runs"]["configured"]["attempts"], 1)
+        self.assertEqual(self.slicer_calls(), ["hang_x.stl"])
+
+
+class BusyOutputTest(Workshop):
+    """Leftovers of an earlier run that cannot be removed."""
+
+    def busy(self, *names, times=None):
+        """Patch rmtree to fail for folders under a path part in `names`, `times` times each (None: always)."""
+        real, seen = shutil.rmtree, {}
+
+        def rmtree(path, *args, **kwargs):
+            path = Path(path)
+            if any(name in path.parts for name in names):
+                seen[path] = seen.get(path, 0) + 1
+                if times is None or seen[path] <= times:
+                    raise PermissionError(32, "程序無法存取檔案，因為檔案正由另一個程序使用。", str(path))
+            return real(path, *args, **kwargs)
+
+        self.patch(sr.shutil, "rmtree", rmtree)
+        self.patch(sr.time, "sleep", lambda seconds: None)
+        return seen
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_one_part_with_a_busy_folder_fails_alone(self):
+        files = [self.stl("ok_a.stl"), self.stl("ok_b.stl")]
+        self.assertEqual(self.report(*files)["status"], "ok")
+        seen = self.busy("ok_b")
+        doc = self.report(*files)
+        first, second = doc["parts"]
+        self.assertEqual((first["status"], second["status"], doc["exit_code"]), ("ok", "failed", 1))
+        folder = self.out / "runs" / "ok_b" / "configured"
+        self.assertIn(f"無法清除上一次的輸出 {folder}", second["reason"])
+        self.assertIn("正由另一個程序使用", second["reason"])
+        self.assertIn("--output", second["reason"])
+        self.assertEqual(seen[folder], sr.CLEAR_TRIES)
+        self.assertEqual(second["runs"]["configured"]["attempts"], 1)
+
+    def test_a_folder_busy_for_a_moment_is_cleared(self):
+        mesh = self.stl("ok_a.stl")
+        self.report(mesh)
+        seen = self.busy("ok_a", times=2)
+        doc = self.report(mesh)
+        self.assertEqual((doc["status"], doc["exit_code"]), ("ok", 0), doc["parts"][0]["reason"])
+        self.assertEqual(seen[self.out / "runs" / "ok_a" / "configured"], 3)
+
+    def test_busy_converted_mesh_fails_the_part(self):
+        step = self.write(self.parts / "ok_body.step", "ISO-10303-21;")
+        old = self.out / "ok_body.stl"
+        box_stl(old)
+        real = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if Path(path) == old:
+                raise PermissionError(32, "busy", str(path))
+            return real(path, *args, **kwargs)
+
+        self.patch(Path, "unlink", unlink)
+        self.patch(sr.time, "sleep", lambda seconds: None)
+        doc = self.report(step, converter=lambda src, dst, tolerance: box_stl(Path(dst)))
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"]), ("failed", 1))
+        self.assertIn(f"無法清除上一次的輸出 {old}", part["reason"])
+
+    def test_check_copy_that_cannot_be_written_keeps_the_results(self):
+        # The earlier _slice-check.gcode.3mf is open in another program and refuses writing.
+        def copyfile(src, dst, *args, **kwargs):
+            raise PermissionError(13, "Permission denied", str(dst))
+
+        self.patch(sr.shutil, "copyfile", copyfile)
+        doc = self.report(self.stl("ok_a.stl"), self.stl("ok_b.stl"))
+        self.assertEqual((doc["status"], doc["exit_code"]), ("ok", 0))
+        for part in doc["parts"]:
+            self.assertGreater(part["summary"]["total_g"], 0)
+            self.assertEqual(part["slice_check_3mf"], part["runs"]["configured"]["sliced_3mf"])
+            self.assertTrue(any("_slice-check.gcode.3mf" in w and "Permission denied" in w for w in part["warnings"]))
+        self.assertTrue((self.out / sr.REPORT_NAME).is_file())
+
+    def test_report_that_cannot_be_written_names_what_failed(self):
+        with mock.patch.object(sr, "finish", side_effect=PermissionError(13, "Permission denied")):
+            code, _, err = self.cli("part", self.stl("ok_a.stl"), "--output", self.out)
+        self.assertEqual(code, 1)
+        self.assertIn("slice_report: 無法寫入輸出資料夾或報告", err)
 
 
 class RequirementsTest(Workshop):

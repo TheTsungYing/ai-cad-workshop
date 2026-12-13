@@ -49,11 +49,23 @@ class PrintSettingsTest(unittest.TestCase):
     def resolve(self, model_json=None):
         return ps.resolve(self.config, model_json, self.root)
 
-    def run_cli(self, *argv):
+    def run_cli(self, *argv, dirs=None):
+        # No Bambu Studio unless the test builds one: never read this machine's.
+        dirs = dirs or {"config": None, "install": None, "executable": None}
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = ps.main(list(argv), root=self.root)
+            code = ps.main(list(argv), root=self.root, dirs=dirs)
         return code, out.getvalue(), err.getvalue()
+
+    def studio(self, layer="0.2"):
+        """A fake Bambu Studio settings folder and a workshop record naming its process preset."""
+        studio = self.root / "studio"
+        self.write(studio / "system/BBL/process/Base.json", {"name": "Base", "layer_height": layer})
+        self.write(studio / "system/BBL/process/0.20mm Standard @BBL A1.json",
+                   {"name": "0.20mm Standard @BBL A1", "inherits": "Base"})
+        self.write(self.config / "workshop.local.json", {"print_defaults": {}, "slicer_presets": {
+            "machine": "Bambu Lab A1 0.4 nozzle", "process": "0.20mm Standard @BBL A1", "filaments": {}}})
+        return {"config": studio, "install": None, "executable": None}
 
     def test_all_null_public_config(self):
         result = self.resolve()
@@ -152,9 +164,12 @@ class PrintSettingsTest(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual(set(data), {"model", "model_json", "effective", "sources", "unresolved",
                                      "id_placeholder", "dfm_commands", "unmapped_filaments",
-                                     "printer_file", "printer_projects", "printer_dfm_commands"})
+                                     "printer_file", "printer_projects", "printer_dfm_commands",
+                                     "check_layer_height"})
         self.assertEqual(data["model"], "part")
         self.assertEqual(data["unresolved"], ["printer", "layer_height_mm"])
+        self.assertIsNone(data["check_layer_height"]["mm"])
+        self.assertIn("Bambu Studio", data["check_layer_height"]["note"])
         argv = data["dfm_commands"][0]["argv"]
         self.assertTrue(all(isinstance(arg, str) for arg in argv))
         self.assertEqual(argv[:4], ["cad", "model", "dfm", "<id>"])
@@ -230,6 +245,74 @@ class PrintSettingsTest(unittest.TestCase):
                     self.assertIn("--printer 'releases/r001/bambu/user''s fit test.3mf'", command)
                 else:
                     self.assertEqual(shlex.split(command), argv)
+
+    def test_without_check_layer_resolve_reports_the_setting(self):
+        self.assertEqual(self.resolve()["check_layer_height"],
+                         {"mm": None, "origin": None, "source": None, "note": None})
+        self.local(layer_height_mm=0.2)
+        self.assertEqual(self.resolve()["check_layer_height"],
+                         {"mm": 0.2, "origin": "setting", "source": "config/workshop.local.json", "note": None})
+
+    def test_check_layer_sets_the_flag_but_not_the_setting(self):
+        check = {"mm": 0.16, "origin": "project", "source": "專案檔 x.3mf", "note": None, "warnings": ["w"]}
+        result = ps.resolve(self.config, None, self.root, check_layer=check)
+        self.assertIsNone(result["effective"]["layer_height_mm"])
+        self.assertIsNone(result["sources"]["layer_height_mm"])
+        self.assertIn("layer_height_mm", result["unresolved"])
+        self.assertEqual(result["dfm_commands"][0]["argv"][-2:], ["--layer-height", "0.16"])
+        self.assertEqual(result["check_layer_height"], check)
+        self.assertEqual(result["warnings"], ["w"])
+        unknown = ps.resolve(self.config, None, self.root, check_layer={**check, "mm": None, "warnings": []})
+        self.assertNotIn("--layer-height", unknown["dfm_commands"][0]["argv"])
+        self.assertNotIn("warnings", unknown)
+
+    def test_preset_layer_height_reaches_dfm_command(self):
+        self.model({})
+        dirs = self.studio()
+        before = (self.config / "workshop.local.json").read_bytes()
+        code, out, _ = self.run_cli("part", "--json", dirs=dirs)
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertIsNone(data["effective"]["layer_height_mm"])
+        self.assertIn("layer_height_mm", data["unresolved"])
+        self.assertEqual(data["check_layer_height"]["origin"], "preset")
+        argv = data["dfm_commands"][0]["argv"]
+        self.assertEqual(argv[argv.index("--layer-height") + 1], "0.2")
+        code, out, _ = self.run_cli("part", dirs=dirs)
+        self.assertIn("--layer-height 0.2", out)
+        self.assertIn("[列印設定檔 0.20mm Standard @BBL A1（工作室紀錄）]", out)
+        row = next(line for line in out.splitlines() if line.startswith("  layer_height_mm"))
+        self.assertIn(" 0.2 ", row)
+        self.assertFalse(any("--layer-height" in line for line in out.splitlines() if line.startswith("Left off")))
+        self.assertEqual((self.config / "workshop.local.json").read_bytes(), before)
+
+    def test_unknown_layer_height_says_why(self):
+        self.model({})
+        code, out, _ = self.run_cli("part")
+        self.assertEqual(code, 0)
+        line = next(line for line in out.splitlines() if line.startswith("Left off"))
+        self.assertIn("--layer-height（找不到 Bambu Studio 的設定資料夾", line)
+        self.assertIn("layer_height_mm  to be confirmed", out)
+
+    def test_snapshot_and_compare_check_layer_height(self):
+        model = self.model({})
+        (model.parent / "work").mkdir()
+        dirs = self.studio()
+        target = model.parent / "work" / "settings.json"
+        code, _, err = self.run_cli("part", "--snapshot", str(target), dirs=dirs)
+        self.assertEqual(code, 0, err)
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(saved["check_layer_height"]["mm"], 0.2)
+        code, out, _ = self.run_cli("part", "--json", "--compare", str(target), dirs=dirs)
+        self.assertEqual(json.loads(out)["reprint_changes"], [])
+        older = model.parent / "work" / "older.json"
+        self.write(older, {k: v for k, v in saved.items() if k != "check_layer_height"})
+        dirs = self.studio(layer="0.28")
+        code, out, _ = self.run_cli("part", "--json", "--compare", str(older), dirs=dirs)
+        self.assertEqual(json.loads(out)["reprint_changes"], [])
+        code, out, _ = self.run_cli("part", "--json", "--compare", str(target), dirs=dirs)
+        self.assertEqual(json.loads(out)["reprint_changes"],
+                         [{"field": "check_layer_height", "then": 0.2, "now": 0.28, "recheck": "重新核對層高與細節"}])
 
     def test_missing_explicit_project_does_not_fall_back(self):
         model = self.model({})

@@ -31,8 +31,11 @@ class PrinterWorkflowTest(unittest.TestCase):
 
     def cli(self, tool, *args, success=True):
         cmd = [sys.executable, str(self.root / "tools" / (tool + ".py")), *map(str, args)]
+        # Point Bambu Studio's settings and install lookups at an empty folder, not this machine's.
+        away = str(self.root / "no-bambu-studio")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", APPDATA=away, ProgramFiles=away, HOME=away)
         process = subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8",
-                                 env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=30)
+                                 env=env, timeout=30)
         if success:
             self.assertEqual(process.returncode, 0, process.stderr + process.stdout)
             return process.stdout
@@ -174,6 +177,35 @@ class PrinterWorkflowTest(unittest.TestCase):
         bad = self.settings("box", "--printer", project)
         self.assertTrue(bad["slicer_settings"]["error"])
         self.assertFalse(bad["printer_dfm_commands"])
+
+    def test_project_layer_height_reaches_dfm_and_reprint_check(self):
+        self.add("A1", "desk")
+        box = self.create()
+        project = box / "work" / "slice.3mf"
+
+        def save(layer):
+            with ZipFile(project, "w") as z:
+                z.writestr("Metadata/project_settings.config", json.dumps({
+                    "printer_model": "Bambu Lab A1", "nozzle_diameter": ["0.4"], "layer_height": layer,
+                    "printable_area": ["0x0", "256x0", "256x256", "0x256"], "printable_height": "256"}))
+
+        save("0.16")
+        target = box / "work" / "print-settings.json"
+        result = self.settings("box", "--printer", project, "--snapshot", target)
+        self.assertEqual(result["check_layer_height"]["origin"], "project")
+        self.assertEqual(result["check_layer_height"]["mm"], 0.16)
+        self.assertIsNone(result["effective"]["layer_height_mm"])
+        argv = result["printer_dfm_commands"][0]["argv"]
+        self.assertEqual(argv[argv.index("--layer-height") + 1], "0.16")
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["check_layer_height"]["mm"], 0.16)
+        save("0.28")
+        changes = self.settings("box", "--printer", project, "--compare", target)["reprint_changes"]
+        layer = next(c for c in changes if c["field"] == "check_layer_height")
+        self.assertEqual((layer["then"], layer["now"]), (0.16, 0.28))
+        self.assertIn("層高", layer["recheck"])
+        text = self.cli("print_settings", "box", "--printer", project)
+        self.assertFalse(any("--layer-height" in line for line in text.splitlines() if line.startswith("Left off")))
+        self.assertIn("專案檔 work/slice.3mf", text)
 
     def test_h2d_project_platform_depends_on_print_mode(self):
         self.add("H2D", "desk")

@@ -173,8 +173,13 @@ def device_layers(config_dir, model_json, root, book, device_name, mode):
     return layers, name, profile, spec, factory, mode, warnings
 
 
-def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=None, mode=None, no_project=False):
-    """Resolve the settings layers and return the result as one JSON-ready dict."""
+def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=None, mode=None, no_project=False,
+            check_layer=None):
+    """Resolve the settings layers and return the result as one JSON-ready dict.
+
+    `check_layer` is slicer_presets.check_layer_height(): the layer height the slice would use,
+    for the dfm --layer-height flag only. `effective` keeps the explicit settings.
+    """
     config_dir = Path(config_dir)
     book = printers.catalog(config_dir) if (config_dir / "printer-catalog.json").is_file() else {"models": {}}
     layers, name, profile, spec, factory, mode, warnings = device_layers(
@@ -203,8 +208,12 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
         machine += ["--nozzle", format_number(effective["nozzle_mm"])]
     if "build_volume_mm" not in unresolved:
         machine += ["--build-volume", "x".join(format_number(v) for v in effective["build_volume_mm"])]
-    if effective["layer_height_mm"] is not None:
-        layer = ["--layer-height", format_number(effective["layer_height_mm"])]
+    if check_layer is None:
+        check_layer = {"mm": effective["layer_height_mm"],
+                       "origin": "setting" if effective["layer_height_mm"] is not None else None,
+                       "source": sources["layer_height_mm"], "note": None}
+    if check_layer["mm"] is not None:
+        layer = ["--layer-height", format_number(check_layer["mm"])]
     common = machine + layer
 
     # With --printer the 3MF supplies nozzle and build volume; flags given would win over it.
@@ -265,7 +274,9 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
         "printer_file": printer_file,
         "printer_projects": projects,
         "printer_dfm_commands": printer_commands,
+        "check_layer_height": check_layer,
     }
+    warnings.extend(check_layer.get("warnings") or [])
     if spec or name:
         result.update(printer_profile=name, specifications=spec)
         if conflict and volume != confirmed:
@@ -312,9 +323,14 @@ def format_text(result):
         lines.append("Print settings (workshop layers only, no model given):")
     width = max(len(key) for key in result["effective"])
     shown = {key: show_value(value) for key, value in result["effective"].items()}
+    sources = dict(result["sources"])
+    check = result.get("check_layer_height") or {}
+    if result["effective"].get("layer_height_mm") is None and check.get("mm") is not None:
+        shown["layer_height_mm"] = format_number(check["mm"])
+        sources["layer_height_mm"] = check.get("source")
     value_width = max(len(text) for text in shown.values())
     for key, text in shown.items():
-        source = result["sources"][key]
+        source = sources[key]
         line = f"  {key:<{width}}  {text:<{value_width}}" + (f"  [{source}]" if source else "")
         lines.append(line.rstrip())
     lines.extend("提醒：" + message for message in result.get("warnings", []))
@@ -334,6 +350,10 @@ def format_text(result):
              "layer_height_mm": "--layer-height", "filament": "--material"}
     if result["printer_dfm_commands"]:
         del flags["nozzle_mm"], flags["build_volume_mm"]
+    if check.get("mm") is not None:
+        del flags["layer_height_mm"]
+    elif check.get("note"):
+        flags["layer_height_mm"] += f"（{check['note']}）"
     missing = [flags[key] for key in result["unresolved"] if key in flags]
     if missing:
         lines.append(f"Left off, to be confirmed: {', '.join(missing)}")
@@ -344,7 +364,12 @@ def format_text(result):
     return "\n".join(lines)
 
 
-def main(argv=None, root=ROOT):
+def main(argv=None, root=ROOT, dirs=None):
+    # Imported here: slicer_presets imports this module at its top and calls resolve().
+    if __package__:
+        from . import slicer_presets
+    else:
+        import slicer_presets
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("model", nargs="?",
                         help="model id (models/, then examples/), model folder, or model.json")
@@ -364,8 +389,12 @@ def main(argv=None, root=ROOT):
     args = parser.parse_args(argv)
     try:
         model_json = find_model(args.model, root) if args.model else None
+        check_layer = slicer_presets.check_layer_height(
+            Path(root) / "config", model_json, root, dirs=dirs, project=args.printer,
+            no_project=args.no_project, device_name=args.device)
         result = resolve(Path(root) / "config", model_json, root, printer=args.printer,
-                         device_name=args.device, mode=args.mode, no_project=args.no_project)
+                         device_name=args.device, mode=args.mode, no_project=args.no_project,
+                         check_layer=check_layer)
         print_checks.assess(result, args, model_json, root)
     except (SettingsError, OSError) as error:
         print(f"print_settings: error: {error}", file=sys.stderr)
