@@ -320,7 +320,7 @@ def scenario(**changes):
 class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="strength-check-test-")
-        self.root = Path(self._tmp.name)
+        self.root = Path(self._tmp.name).resolve()  # as the tool resolves it: runners hand out a short or linked temp path
         config = self.root / "config"
         config.mkdir()
         shutil.copyfile(MATERIALS, config / "print-materials.json")
@@ -636,7 +636,7 @@ class ScenarioTest(Base):
 class ReadResultsTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="strength-read-test-")
-        self.folder = Path(self._tmp.name)
+        self.folder = Path(self._tmp.name).resolve()
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -986,7 +986,7 @@ class SolveTest(unittest.TestCase):
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             raise unittest.SkipTest(str(error)) from error
         cls.temp = tempfile.TemporaryDirectory(prefix="strength-solve-test-")
-        root = Path(cls.temp.name)
+        root = Path(cls.temp.name).resolve()
         (root / "config").mkdir()
         shutil.copyfile(MATERIALS, root / "config" / "print-materials.json")
         (root / "config" / "workshop.json").write_text(json.dumps({"units": "mm", "print_defaults": {}}), encoding="utf-8")
