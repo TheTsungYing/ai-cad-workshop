@@ -415,6 +415,56 @@ python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-
 
 候選只有 cad 列出的那些，任意角度的斜放不會被比較。同樣不需要支撐的兩種擺法，表面品質可能不同，仍以試印為準。
 
+### 前後版形狀比對
+
+修改一個已經交付或已經驗收過的零件之後，用這支工具看形狀實際上變了哪裡。在模型資料夾執行，一次比一個列印件：
+
+```powershell
+cad run ../../tools/compare_shapes.py releases/r001/desk-cable-clip_r001.step work/r002/desk-cable-clip_r002.step --output-json work/r002/shape-diff.json
+cad run ../../tools/compare_shapes.py releases/r001/desk-cable-clip_r001.step work/r002/desk-cable-clip_r002.step --expect -22 -11 7 22 11 12
+```
+
+把三個線槽的入口由 4.0 mm 加寬到 4.4 mm（第二行的預期範圍框住三個入口），輸出類似：
+
+```text
+before: releases/r001/desk-cable-clip_r001.step (STEP, 1 solid)
+after:  work/r002/desk-cable-clip_r002.step (STEP, 1 solid)
+Threshold 0.05 mm; STEP meshed at 0.01 mm.
+Volume: 12994.839 -> 12874.414 mm3 (-120.425)
+Differences over 0.05 mm: 6 regions, largest 0.200 mm; 13.7% of the surface (698 mm2)
+  moved by more than 0.1 mm: 675 mm2
+Nothing differs outside the expected box.
+Expected (1 box): 6 regions, largest 0.200 mm
+   1  removed  max 0.200 at (-20.00, -8.53, 10.48)  x -21.65..-20.00  y -11.00..11.00  z 7.33..12.00  area 114 mm2  about -20.0 mm3
+   2  removed  max 0.200 at (-16.00, 8.53, 10.48)  x -16.00..-14.35  y -11.00..11.00  z 7.33..12.00  area 114 mm2  about -20.0 mm3
+   3  removed  max 0.200 at (-2.00, -8.53, 10.48)  x -3.65..-2.00  y -11.00..11.00  z 7.33..12.00  area 114 mm2  about -20.0 mm3
+   4  removed  max 0.200 at (2.00, 8.53, 10.48)  x 2.00..3.65  y -11.00..11.00  z 7.33..12.00  area 114 mm2  about -20.0 mm3
+   5  removed  max 0.200 at (16.00, -8.53, 10.48)  x 14.35..16.00  y -11.00..11.00  z 7.33..12.00  area 114 mm2  about -20.0 mm3
+   6  removed  max 0.200 at (20.00, 8.53, 10.48)  x 20.00..21.65  y -11.00..11.00  z 7.33..12.00  area 114 mm2  about -20.0 mm3
+Largest difference under the threshold: 0.049 mm
+Not compared:
+  differences of 0.05 mm or less
+  colours, names and the assembly structure; which solid a difference belongs to
+  the sizes of features (hole diameters, slot widths, walls): see compare_measurements.py
+```
+
+六個區域是三個入口各自的兩面壁，每面退了 0.2 mm。預期範圍只框住左邊那個入口時，另外四區會列在 `NOT expected` 底下，結束碼是 4。
+
+- 兩個檔案各自可以是 STEP 或 STL。STEP 由工具自己轉成 0.01 mm 的細網格再比；STL 照原樣比，所以 STL 自己的三角化誤差會算進差異。粗的 STL（例如 `cad step export` 預設公差轉出的）和它的 STEP 互比，整個曲面都會被列為差異，這時把 `--threshold` 調到大於那份網格的誤差，或改用 STEP。3MF 先以 `cad threemf export` 或 `tools/unpack_3mf.py` 轉成 STL。
+- 門檻預設 0.05 mm：比列印的精度細，比 0.01 mm 網格的誤差大。只有超過門檻的地方會被列出；整個落在門檻以下的變更（例如圓角半徑改 0.1 mm）不列區域，但輸出會顯示門檻以下的最大差異與體積變化，例如 `No difference over 0.05 mm (largest 0.045 mm; volume -7.971 mm3).`。要看位置就把 `--threshold` 調小（`--tolerance` 要跟著調到門檻的一半以下）。兩個檔案的形狀完全相同時是 `Identical.`。
+- 要比兩個 STEP 的形狀時，直接把 STEP 交給這支工具，不要自己先轉成網格。`bd.export_stl(..., tolerance=0.01)` 與 `Shape.tessellate()` 的公差是相對值，不是 0.01 mm；在一個 97 mm 的握把上，這樣轉出的網格和原形狀差到 0.14 mm，兩份這樣的網格互比會把網格的誤差看成形狀的變動。
+- 每個區域列出座標範圍、最大差異與所在位置、面積、增加（`added`）或移除（`removed`），以及估計的體積。最大差異是表面到表面的距離，不是特徵的尺寸：新開一個孔，數字是孔壁離原表面多遠，不是孔徑。孔徑與槽寬這類數值看 [`compare_measurements.py`](#與基線比對)。每區的體積是位移乘以面積的估計，變更很薄時才準；第四行的體積變化在兩邊都是 STEP 時是精確值。
+- `--expect X0 Y0 Z0 X1 Y1 Z1` 給出預期會變的範圍（方框的兩個對角點，可重複）。範圍外的差異會另外列在 `NOT expected` 底下，結束碼是 4。一塊跨出範圍的差異會在邊界被切成兩區。範圍依這次的需求決定，不要看了結果再放大。
+- 兩個檔案要在同一個座標下。整件被平移或轉向時幾乎所有表面都會不同，工具會提示；平移可用 `--move-after DX DY DZ` 對回去。以底面貼平台為原點的零件加厚底座後，上半部會整個上移，也用這個參數對齊後再看其餘的差異。
+- 大部分表面都離另一個形狀很遠時（整件移動、兩個不同的設計），工具不把每個點都量到精確，輸出會有一行 `Note: ... sample points were not measured exactly`，那些區域的最大差異標為 `(max is an upper bound)`：數值不會低估，最多高估一個取樣間距左右。
+- 結束碼：比完了是 0（沒有給 `--expect` 時，有沒有差異都是 0）；檔案讀不到、格式不對，或 `--tolerance` 大於門檻的一半是 1；給了 `--expect` 而範圍外有差異是 4。`--output-json` 寫不進去（資料夾不存在、檔案被占用）時，比對結果照常印出，存檔失敗的訊息印在 stderr，結束碼是 1；這時就算範圍外有差異也是 1 而不是 4，因為要求的報告檔沒有存下來，範圍外的差異仍看得到 `NOT expected`。修正路徑後重跑。
+- 檔案位在已[作廢的版本](#作廢已交付的版本)裡時照常比對，並附上提醒。
+- 和 `measure_step.py` 一樣以 `cad run` 執行。握把大小的零件（約十萬個三角形）一次約 20 到 40 秒，記憶體約 1.5 GB；理線夾約 10 到 20 秒。兩個完全不同的設計互比最慢，握把大小的約 1 分鐘、2 GB。
+- 它不比顏色、名稱、組裝結構，也不指出差異屬於哪一個實體。
+- 文字輸出最多列 12 區，其餘只說有幾區與其中最大的差異；`--json` 與 `--output-json` 列出全部。
+
+交付時把 `shape-diff.json` 放進版本目錄，並把各區填入 `release.md` 的「與前一版的形狀差異」。
+
 ### 交付
 
 1. 匯出和核對都在 `work/` 下的暫存目錄進行（上例為 `work/r001/`）。
@@ -425,6 +475,7 @@ python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-
    - `releases/r001/release.md` 與本版 `print-settings.json`，說明由 `templates/release.md` 開始填寫
    - `releases/r001/slice-report.json`（有背景切片時）。`_slice-check.gcode.3mf` 留在 `work/`
    - `releases/r001/orientation-report.json`（本版有做擺向比較時）
+   - `releases/r001/shape-diff.json`（修改既有版本時，見[前後版形狀比對](#前後版形狀比對)；多個列印件時檔名加零件名稱，例如 `shape-diff_lid.json`）
    - `releases/r001/strength/`（交付前做了[強度估算](#強度估算)時）
    - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
 3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
@@ -659,6 +710,8 @@ Fillets/rounds: unchanged
 - 零件整體移動過位置時，所有特徵都會對不上。原件與改後的零件要在同一個座標下量測。
 - 加 `--json` 輸出 JSON。它只讀量測檔，不需要啟動 cad 服務。
 
+`compare_measurements.py` 比的是特徵的數值。形狀本身哪裡變了，另以 `cad run ../../tools/compare_shapes.py <原檔> <交付檔>` 比對（見[前後版形狀比對](#前後版形狀比對)）：曲面、斜面上的局部變動只有它看得到，每個差異區域同樣要對應「這次的變更」。原檔與交付檔的原點不同時以 `--move-after` 對齊。
+
 ### MakerWorld 的 3MF 專案
 
 MakerWorld 的下載多半是 Bambu Studio 的專案 3MF：一個檔案有好幾個物件，排在盤面上，並帶著作者的切片設定。作者有時在頁面另附 STEP 或 STL，先看過再決定路線。頁面的網址不在檔案裡，建立模型時用 `--source-url` 帶入。
@@ -727,6 +780,7 @@ Not measured on a mesh: hole diameters, gaps and wall thickness (see cad stl dfm
 | --- | --- |
 | `tools/measure_mesh.py` | 外尺寸、體積、三角形數、殼數、是否封閉。只用 Python 標準函式庫，不需要 cad 服務。網格不封閉時不計算體積 |
 | `cad stl dfm` | 可印性。最後一行列出取樣得到的最小壁厚，並說明網格無法判定的項目；保存輸出作為基線 |
+| `tools/compare_shapes.py` | 兩份網格的表面在哪裡不同、差多少（見[前後版形狀比對](#前後版形狀比對)）。以 `cad run` 執行 |
 
 - 下載的零件常由好幾塊互相接觸的網格組成，輸出會寫成 `5 shells, watertight, 14 edges shared by more than two triangles (bodies that touch)`。這不是破洞，切片器能處理，體積照算。`NOT watertight (N open edges)` 才是破洞，這時不計算體積，並多一行 `Open edges lie within min (...) max (...)` 指出破邊所在的範圍。
 - 原件本身可能就有破洞，`cad stl dfm` 也可能對原件回報錯誤。把這些記入基線並告訴使用者，交付時和這次修改造成的差異分開列。
@@ -752,6 +806,8 @@ python ../../tools/compare_measurements.py work/baseline/mesh.json work/r001/mea
 ```
 
 有一份報告來自網格時，只比外尺寸、體積、殼數與是否有效，孔和壁不比。網格的體積含三角化誤差，和 STEP 會有些微差距。重畫件與沿用件的接合尺寸另外核對。
+
+重畫件與原網格的形狀差多少，可用 `cad run ../../tools/compare_shapes.py references/vendor/hook.stl work/r001/cable-hook_r001.step --threshold 0.2` 比對，門檻設為可接受的重建誤差（原網格自己的三角化誤差也算在裡面）。
 
 ### 網格編修
 
@@ -820,6 +876,7 @@ macOS 與 Linux 的終端機去掉開頭的 `&`，路徑換成本機的 Blender�
 ```powershell
 python ../../tools/measure_mesh.py work/r001/cable-hook_r001.stl --output-json work/r001/mesh.json
 python ../../tools/compare_measurements.py work/baseline/mesh.json work/r001/mesh.json
+cad run ../../tools/compare_shapes.py references/vendor/hook-parts/hook_clip.stl work/r001/cable-hook_r001.stl
 cad stl dfm work/r001/cable-hook_r001.stl --process printing --technology fdm
 ```
 
@@ -836,4 +893,4 @@ Not compared:
   holes, slots, walls and fillets: the baseline and current reports are of a mesh, which holds none of them
 ```
 
-改後的網格要仍然封閉、殼數不變、外尺寸不變，體積減少的量接近孔的體積（上例理論值 108.95 mm³）。`release.md` 的受驗檔案填交付的 STL，並列明孔徑等網格量不到的項目待切片或試印確認。
+改後的網格要仍然封閉、殼數不變、外尺寸不變，體積減少的量接近孔的體積（上例理論值 108.95 mm³）。`compare_shapes.py` 列出表面不同的區域：沒有被編修碰到的表面維持原位，所以差異只該出現在編修的地方（上例是孔壁與孔口），別處出現差異就表示網格被動到了。`release.md` 的受驗檔案填交付的 STL，並列明孔徑等網格量不到的項目待切片或試印確認。

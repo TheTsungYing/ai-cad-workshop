@@ -70,7 +70,7 @@
 | --- | --- | --- |
 | 需求 | 向 AI 描述零件，它寫成 build123d 腳本並建模 | 繁體中文規則；功能件先以需求訪談（`skills/grilling/`）問清用途與限制，整理成含驗收條件的 `brief.md` 讓你確認 |
 | 建模與預覽 | 零件與組裝件，在即時預覽器旋轉檢視 | 每個設計一個資料夾 `models/<id>/`，設計尺寸集中在 `model.json` |
-| 改造下載的模型 | 讀入 STEP 後修改；STL 只能讀出尺寸，不能直接修改 | 記下來源、作者、授權與原檔的 SHA256；修改前先量原件，交付時比對哪些變了、哪些沒變（`tools/compare_measurements.py`）；MakerWorld 的 3MF 專案可拆成各物件的 STL（`tools/unpack_3mf.py`），並帶入檔案內的作者與授權；只有網格時量測網格（`tools/measure_mesh.py`），並以 Blender 腳本修改（見[改造既有模型](docs/setup.md#改造既有模型)） |
+| 改造下載的模型 | 讀入 STEP 後修改；STL 只能讀出尺寸，不能直接修改 | 記下來源、作者、授權與原檔的 SHA256；修改前先量原件，交付時比對哪些變了、哪些沒變（`tools/compare_measurements.py`），形狀本身哪裡變了另以 `tools/compare_shapes.py` 比對；MakerWorld 的 3MF 專案可拆成各物件的 STL（`tools/unpack_3mf.py`），並帶入檔案內的作者與授權；只有網格時量測網格（`tools/measure_mesh.py`），並以 Blender 腳本修改（見[改造既有模型](docs/setup.md#改造既有模型)） |
 | 匯出與交付 | 匯出 STEP、STL、3MF、GLB | 正式交付放進 `releases/rNNN/`，附重建用的 `source/` 快照，舊版保留；從交付的 STEP 讀回量測（`tools/measure_step.py`）；事後發現不能用的版本標示作廢而不刪除，交付後才做的檢查另外歸檔（`tools/releases.py`） |
 | 可印性 | 可製造性檢查，涵蓋 3D 列印 | 記住你的印表機、噴嘴與材料（`tools/printers.py`），檢查時帶入這些設定，並核對成型尺寸（`tools/print_settings.py`）；交付前檢查零件轉成網格後有沒有破邊，並讓 Bambu Studio 在背景切片，讀回需不需要支撐、用料與預估時間，對照開工時確認的列印要求，例如不可用支撐（`tools/slice_report.py`，見[背景切片](docs/setup.md#背景切片)） |
 | 列印 | `print3d` 技能以 OrcaSlicer 切片，交給 Bambu Connect 或 Bambu Studio | 試印結果記在 `print-log.md`，作為下一版的修改依據 |
@@ -122,6 +122,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 - **交付前實際切片**：有安裝 Bambu Studio 時，在背景切一次，讀回需不需要支撐、用料與預估時間。開工時說好「不可用支撐」的零件，切出來需要支撐就會告訴你，並提出改法讓你選。
 - **網格有破邊會擋下來**：模型本身有效、切片也通過，轉成網格後仍可能有破邊。交付前會檢查，有破邊就指出位置，修好才交付。
 - **擺法有數字可比**：新的功能件會把幾種擺法各切一次，列出支撐、用料與時間的差別並給建議，由你選（`tools/compare_orientations.py`，見[擺向比較](docs/setup.md#擺向比較)）。
+- **改版有憑據**：修改已交付的零件時，工具比對前後兩版的形狀，列出哪些區域變了、變了多少；「其他地方沒變」要有比對結果為證（`tools/compare_shapes.py`，見[前後版形狀比對](docs/setup.md#前後版形狀比對)）。
 - **改造下載的模型也留紀錄**：記下來源與授權，修改前先量原件，交付時確認只有你要求的地方變了。有 STEP 的模型可以直接修改。只有 STL 或 3MF 時（例如 MakerWorld 的下載），AI 會重畫受影響的零件，或用 Blender 修改網格，並先說明哪些尺寸量不到、要靠切片和試印確認。
 - **FDM 可印性檢查**：依你的噴嘴、材料和成型尺寸檢查，警告和未檢查項目寫進紀錄。
 - **每版一個資料夾**：`releases/r001/`、`r002/`……保留 STEP、預覽圖、`release.md` 和重建用的原始程式快照，舊版不覆蓋。事後發現某一版不能用時標示作廢，之後切片與設備檢查就不會自動採用那一版的切片專案；交付後才做的檢查（例如強度估算）歸在該版的 `addenda/`，不改已交付的內容（`tools/releases.py`，見[作廢已交付的版本](docs/setup.md#作廢已交付的版本)）。
@@ -160,6 +161,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
 | 量測 STL 網格、拆開 3MF 專案的工具 | `tools/measure_mesh.py`、`tools/unpack_3mf.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
+| 比對前後兩版形狀的工具 | `tools/compare_shapes.py` |
 | 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
 | 比較幾種列印擺法的工具 | `tools/compare_orientations.py` |
 | 標示作廢版本、歸檔交付後補充的工具 | `tools/releases.py` |
