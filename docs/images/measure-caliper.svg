@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 310" width="760" height="310" role="img" aria-label="卡尺的三種量法：外側量爪、內側量爪、深度桿" font-family="'Noto Sans TC','Microsoft JhengHei','PingFang TC',sans-serif" font-size="15">
+  <rect x="1" y="1" width="758" height="308" rx="10" fill="#ffffff" stroke="#9aa0a6"/>
+  <g fill="none" stroke="#1f2933" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <line x1="253" y1="50" x2="253" y2="270" stroke="#9aa0a6" stroke-dasharray="4 6"/>
+    <line x1="507" y1="50" x2="507" y2="270" stroke="#9aa0a6" stroke-dasharray="4 6"/>
+    <!-- outside -->
+    <rect x="62" y="150" width="62" height="56" fill="#d5d9de"/>
+    <rect x="50" y="110" width="180" height="16" fill="#b8c0c8"/>
+    <rect x="50" y="126" width="12" height="80" fill="#b8c0c8"/>
+    <rect x="124" y="102" width="52" height="32" fill="#6b7785"/>
+    <rect x="124" y="134" width="12" height="72" fill="#6b7785"/>
+    <!-- inside -->
+    <path d="M290 100h170v90h-45v-60h-80v60h-45z" fill="#d5d9de"/>
+    <rect x="335" y="212" width="150" height="16" fill="#b8c0c8"/>
+    <rect x="335" y="150" width="10" height="62" fill="#b8c0c8"/>
+    <rect x="395" y="204" width="52" height="32" fill="#6b7785"/>
+    <rect x="405" y="150" width="10" height="54" fill="#6b7785"/>
+    <!-- depth -->
+    <path d="M560 180h55v70h40v-70h55v90h-150z" fill="#d5d9de"/>
+    <rect x="612" y="70" width="46" height="110" fill="#b8c0c8"/>
+    <rect x="631" y="180" width="8" height="70" fill="#6b7785"/>
+  </g>
+  <g fill="#1f2933">
+    <text x="40" y="38" font-size="18" font-weight="bold">卡尺的三種量法</text>
+    <text x="140" y="240" text-anchor="middle" font-weight="bold">外側量爪</text>
+    <text x="140" y="262" text-anchor="middle" font-size="13">外寬、厚度、軸的直徑</text>
+    <text x="380" y="262" text-anchor="middle" font-weight="bold">內側量爪</text>
+    <text x="380" y="284" text-anchor="middle" font-size="13">孔徑、槽寬（量爪往外撐）</text>
+    <text x="635" y="60" text-anchor="middle" font-weight="bold">深度桿</text>
+    <text x="635" y="292" text-anchor="middle" font-size="13">尺尾抵住表面，細桿伸到底</text>
+  </g>
+</svg>

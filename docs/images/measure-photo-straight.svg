@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" role="img" aria-label="正對著拍，尺貼著要量的面；避免斜拍與尺離開要量的面" font-family="'Noto Sans TC','Microsoft JhengHei','PingFang TC',sans-serif" font-size="15">
+  <rect x="1" y="1" width="758" height="318" rx="10" fill="#ffffff" stroke="#9aa0a6"/>
+  <g fill="none" stroke="#1f2933" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <line x1="380" y1="20" x2="380" y2="310" stroke="#9aa0a6" stroke-dasharray="4 6"/>
+    <!-- good -->
+    <line x1="40" y1="250" x2="350" y2="250"/>
+    <rect x="260" y="130" width="60" height="120" fill="#d5d9de"/>
+    <rect x="251" y="140" width="9" height="100" fill="#f2c14e"/>
+    <path d="M251 150h5M251 160h5M251 170h5M251 180h5M251 190h5M251 200h5M251 210h5M251 220h5M251 230h5" stroke-width="1"/>
+    <rect x="78" y="140" width="14" height="100" rx="3" fill="#6b7785"/>
+    <circle cx="92" cy="190" r="4" fill="#1f2933"/>
+    <line x1="98" y1="190" x2="249" y2="190" stroke-dasharray="6 5" stroke-width="1.5"/>
+    <path d="M60 58l9 10 17-20" stroke="#1a7f37" stroke-width="4"/>
+    <!-- bad -->
+    <line x1="410" y1="250" x2="720" y2="250"/>
+    <rect x="630" y="130" width="60" height="120" fill="#d5d9de"/>
+    <rect x="548" y="242" width="70" height="8" fill="#f2c14e"/>
+    <g transform="rotate(38 468 112)"><rect x="461" y="62" width="14" height="100" rx="3" fill="#6b7785"/><circle cx="475" cy="112" r="4" fill="#1f2933"/></g>
+    <line x1="478" y1="118" x2="628" y2="188" stroke-dasharray="6 5" stroke-width="1.5"/>
+    <path d="M420 44l22 22M442 44l-22 22" stroke="#c62828" stroke-width="4"/>
+  </g>
+  <g fill="#1f2933">
+    <text x="96" y="64" font-size="18" font-weight="bold">這樣拍</text>
+    <text x="85" y="128" text-anchor="middle">手機</text>
+    <text x="290" y="120" text-anchor="middle">要量的面</text>
+    <text x="174" y="180" text-anchor="middle" font-size="13">30 公分以上，對準中央</text>
+    <text x="85" y="276" text-anchor="middle">和那一面平行</text>
+    <text x="268" y="276" text-anchor="middle">尺貼著要量的面</text>
+    <text x="456" y="64" font-size="18" font-weight="bold">避免</text>
+    <text x="520" y="200" text-anchor="middle" font-size="13">斜著拍：遠的一側會變小</text>
+    <text x="583" y="276" text-anchor="middle">尺沒有貼著要量的面</text>
+    <text x="583" y="296" text-anchor="middle" font-size="13">（換算出來的尺寸會不準）</text>
+  </g>
+</svg>

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" role="img" aria-label="六個面各拍一張；會動的部分打開和關上各拍一張" font-family="'Noto Sans TC','Microsoft JhengHei','PingFang TC',sans-serif" font-size="15">
+  <rect x="1" y="1" width="758" height="318" rx="10" fill="#ffffff" stroke="#9aa0a6"/>
+  <g fill="none" stroke="#1f2933" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="130" y="60" width="70" height="70" fill="#d5d9de"/>
+    <rect x="154" y="77" width="22" height="15" rx="3" fill="#6b7785"/><circle cx="165" cy="85" r="4" fill="#ffffff"/><rect x="159" y="73" width="8" height="4" fill="#6b7785"/>
+    <rect x="60" y="130" width="70" height="70" fill="#d5d9de"/>
+    <rect x="84" y="147" width="22" height="15" rx="3" fill="#6b7785"/><circle cx="95" cy="155" r="4" fill="#ffffff"/><rect x="89" y="143" width="8" height="4" fill="#6b7785"/>
+    <rect x="130" y="130" width="70" height="70" fill="#d5d9de"/>
+    <rect x="154" y="147" width="22" height="15" rx="3" fill="#6b7785"/><circle cx="165" cy="155" r="4" fill="#ffffff"/><rect x="159" y="143" width="8" height="4" fill="#6b7785"/>
+    <rect x="200" y="130" width="70" height="70" fill="#d5d9de"/>
+    <rect x="224" y="147" width="22" height="15" rx="3" fill="#6b7785"/><circle cx="235" cy="155" r="4" fill="#ffffff"/><rect x="229" y="143" width="8" height="4" fill="#6b7785"/>
+    <rect x="270" y="130" width="70" height="70" fill="#d5d9de"/>
+    <rect x="294" y="147" width="22" height="15" rx="3" fill="#6b7785"/><circle cx="305" cy="155" r="4" fill="#ffffff"/><rect x="299" y="143" width="8" height="4" fill="#6b7785"/>
+    <rect x="130" y="200" width="70" height="70" fill="#d5d9de"/>
+    <rect x="154" y="217" width="22" height="15" rx="3" fill="#6b7785"/><circle cx="165" cy="225" r="4" fill="#ffffff"/><rect x="159" y="213" width="8" height="4" fill="#6b7785"/>
+    <line x1="400" y1="60" x2="400" y2="290" stroke="#9aa0a6" stroke-dasharray="4 6"/>
+    <rect x="440" y="170" width="110" height="70" fill="#d5d9de"/>
+    <rect x="440" y="158" width="110" height="12" fill="#f2c14e"/>
+    <rect x="600" y="170" width="110" height="70" fill="#d5d9de"/>
+    <g transform="rotate(-62 600 170)"><rect x="600" y="158" width="110" height="12" fill="#f2c14e"/></g>
+    <path d="M700 150a105 105 0 0 0-38-62" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <path d="M662 88l11 1M662 88l2 11" stroke-width="1.5"/>
+    <circle cx="600" cy="170" r="4" fill="#1f2933"/>
+  </g>
+  <g fill="#1f2933">
+    <text x="40" y="38" font-size="18" font-weight="bold">每一面各拍一張（把六個面攤開來看）</text>
+    <text x="165" y="116" text-anchor="middle">頂面</text>
+    <text x="95" y="186" text-anchor="middle">左側</text>
+    <text x="165" y="186" text-anchor="middle">正面</text>
+    <text x="235" y="186" text-anchor="middle">右側</text>
+    <text x="305" y="186" text-anchor="middle">背面</text>
+    <text x="165" y="256" text-anchor="middle">底面</text>
+    <text x="430" y="38" font-size="18" font-weight="bold">會動的部分：開、關各一張</text>
+    <text x="495" y="266" text-anchor="middle">關著</text>
+    <text x="655" y="266" text-anchor="middle">打開</text>
+    <text x="575" y="296" text-anchor="middle" font-size="13">要看得出往哪一邊開、開到哪裡（黑點是轉軸）</text>
+  </g>
+</svg>

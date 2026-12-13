@@ -158,6 +158,8 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 新模型的初始文件 | `templates/model/` |
 | 版本說明的範本 | `templates/release.md` |
 | 交付後補充的範本 | `templates/addendum.md` |
+| 外部參考（市售品等）的範本 | `templates/reference-notes.md` |
+| 拍照與量測說明 | `docs/measuring.md` |
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
 | 量測 STL 網格、拆開 3MF 專案的工具 | `tools/measure_mesh.py`、`tools/unpack_3mf.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |

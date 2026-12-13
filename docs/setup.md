@@ -261,6 +261,43 @@ DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依�
 
 組裝 STEP 的圓孔會標出所屬實體編號與圓柱段長度。兩片各厚 3 mm 的板子若各有一個 Ø4 mm 孔，報告會列出兩筆孔位。兩孔同軸、等徑、首尾相接，且整個孔徑沿軸向穿出組裝件的路徑暢通時，另列一條長 6 mm 的貫通孔。JSON 中各孔的 `solid_index` 對應 `solids` 的編號，組裝貫通孔列在 `assembly_bores`。
 
+### 自寫檢查
+
+`measure_step.py` 不量的特徵（曲面的壁厚、配合物所在的空間有沒有材料、活動件掃過的空間）要另外寫檢查腳本，以 `cad run` 執行。以下是實際踩過的陷阱。
+
+**判斷一個點在不在零件裡，用網格，不用 `Solid.is_inside`。** 實體的點位判斷在扭轉的曲面（螺牙）附近會答錯，而且慢。在一個有印出式螺牙的握把上各測 1500 個點：螺孔周圍有 5 個點答錯（其中一點在孔裡、離表面 1.1 mm，卻被判為在實體內），每個點要 0.05 到 0.09 秒；網格的判斷每個點 0.007 到 0.02 秒，沒有答錯。
+
+```python
+import build123d as bd
+import numpy as np
+import trimesh
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.StlAPI import StlAPI_Writer
+
+
+def to_mesh(shape, path, tolerance=0.01):
+    """Mesh a shape at an absolute tolerance in mm and load it for point tests."""
+    BRepMesh_IncrementalMesh(shape.wrapped, tolerance, False, 0.3, True)
+    StlAPI_Writer().Write(shape.wrapped, str(path))
+    return trimesh.load(path, process=True)
+
+
+part = bd.import_step("work/r001/part.step")
+mesh = to_mesh(part, "work/r001/check/_part.stl")
+assert mesh.is_watertight
+inside = mesh.contains(np.array([[10.0, 5.0, 2.0], [200.0, 0.0, 0.0]]))
+```
+
+- 網格自己控制公差。`bd.export_stl(..., tolerance=0.01)` 與 `Shape.tessellate()` 的公差是相對值，不是 0.01 mm（見[前後版形狀比對](#前後版形狀比對)）。
+- 離表面比網格公差還近的點，答案不可靠。檢查的容差要大於網格公差，或把貼著表面的點排除並說明排除了多少。
+- 體積（重疊多少、某個範圍內有多少材料）用實體的布林運算，數值是精確的。兩個幾乎重合的自由曲面互相做布林運算會失敗或給出無效的結果，這種情形改用 `compare_shapes.py`。
+
+**先估時間，再決定取樣量。** 先用一百個點跑一次，乘上要取的點數。一次檢查超過兩分鐘時在背景執行；取樣點通常幾千到一萬個就夠，細網格加幾十萬個點很容易超過時間上限。要量點到表面的距離時，`trimesh.proximity.closest_point` 很慢，12 萬個點約 80 秒；`compare_shapes.py` 用的 `scipy.spatial.cKDTree` 快得多。
+
+**結論是「0」的檢查都附反向對照。**「這個範圍內體積為 0」「沒有點落在零件裡」這類結果，檢查寫錯時也會得到 0。把零件或檢查區域移動 1 到 2 mm 再跑同一個檢查，確認測得非零，並把兩個數字一起寫進 `release.md`，例如「電池蓋擺動範圍內 0 mm³；零件朝電池蓋移 2 mm 時測得 1046 mm³」。
+
+**讀截面要看整條輪廓。** 只取極值（最寬、最深）會漏掉凹槽、凸起與缺口。
+
 ### 尺寸核對與重印
 
 設計前從根目錄執行 `python tools/print_settings.py <id> --size 280 10 4`，可看到預計擺放方向上哪一軸超出多少。可討論旋轉擺放，拆件或縮放需由使用者決定。
@@ -483,6 +520,20 @@ Not compared:
 試片或局部件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。同一模型下的多個零件（例如盒身與盒蓋）以零件名稱命名輸出，例如 `body`、`lid`。
 
 交付之後，版本目錄裡的檔案維持交付時的內容。事後只有兩種追加，都用 `tools/releases.py` 寫入：作廢時 `release.md` 最上面的「狀態」列，以及末尾的「交付後補充」。
+
+### 在 Bambu Studio 開啟交付檔
+
+背景切片只是檢查。要列印時，由使用者在 Bambu Studio 開啟交付的 STEP，確認後另存專案：
+
+1. 「檔案 › 匯入 › 匯入 3MF/STL/STEP/SVG/OBJ/AMF」選版本目錄裡的 STEP，或把檔案拖進視窗。
+2. 匯入 STEP 時會跳出「匯入step檔案選項」（簡體中文介面是「导入step文件选项」，英文是 Step file import parameters）。它問的是把 STEP 轉成網格要多細：線偏轉值預設 0.003、角偏轉值預設 0.5，數字愈小愈細、愈慢。**用預設值按確定即可**，預設值已經比工作室檢查用的網格細。「將複合體和複合實體拆分為多個物件」不用勾；一個檔案就是一個列印件。
+3. 確認機型、噴嘴與耗材和 `release.md`「設備設定」寫的一樣。
+4. 確認擺向。交付的 STEP 已經轉成預定的列印方向，匯入後不需要再轉；`release.md` 的「列印要求對照」寫了擺向。「自動朝向」可能換成別的方向，不要按。
+5. 確認支撐。`release.md` 寫「支撐：不可」的零件，確認「開啟支撐」沒有勾；寫「可以」而且需要支撐的，勾選它。
+6. 切片，看預估時間與用料是否接近 `release.md`「切片回讀」的數字。差很多時，通常是機型、耗材或層高不同。
+7. 「檔案 › 專案另存為」存到該版的 `bambu/`，檔名帶機型，例如 `releases/r001/bambu/desk-cable-clip_r001_A1.3mf`。之後工作室的工具會讀這個專案的設定。
+
+對話框與選單的名稱、預設值取自 Bambu Studio 2.9.1 的翻譯檔與設定檔，**未經實際操作確認**；畫面上的名稱或位置不同時，以畫面為準並回報。
 
 ### 作廢已交付的版本
 
@@ -808,6 +859,16 @@ python ../../tools/compare_measurements.py work/baseline/mesh.json work/r001/mea
 有一份報告來自網格時，只比外尺寸、體積、殼數與是否有效，孔和壁不比。網格的體積含三角化誤差，和 STEP 會有些微差距。重畫件與沿用件的接合尺寸另外核對。
 
 重畫件與原網格的形狀差多少，可用 `cad run ../../tools/compare_shapes.py references/vendor/hook.stl work/r001/cable-hook_r001.step --threshold 0.2` 比對，門檻設為可接受的重建誤差（原網格自己的三角化誤差也算在裡面）。
+
+### 從網格取配合輪廓
+
+新零件要和原作的某個面配合（例如原作握把背面的凹槽扣住相機的凸起），而原作只有網格時，從網格取出那個面的輪廓。全新設計只把原作當成量測依據時也適用。
+
+- **取截面的頂點，不要開窗取樣。** 用 `trimesh` 的 `mesh.section(plane_origin=..., plane_normal=...)` 切出截面，直接用截面線上的頂點。在表面上取樣、再挑出某個高度 ±0.2 mm 以內的點，得到的輪廓會偏淺：窗裡混進了相鄰曲面的點。
+- **先看整條截面，再決定哪一段屬於配合面。** 把截面畫出來或列出頂點。同一個座標範圍裡常有別的東西：零件自己的外形面、通進凹槽的銷孔、倒角。用座標範圍或單調性（過了最深點之後只會變淺）把它們排除，並在腳本與 `brief.md` 寫明排除了什麼、依據是什麼。
+- **多切幾個高度。** 比較各高度的輪廓是否相同，找出截面不變的範圍與兩端收尾的位置。
+- **取出的輪廓記下來源**：哪個檔案、哪個截面、腳本在哪裡。數值放進 `src/` 的 JSON，建模腳本從那裡讀。
+- **做完再反過來核對。** 在原作的配合面上取樣，確認這些點都不在新零件裡（新的凹槽不比原作的小），並附反向對照（見[自寫檢查](#自寫檢查)）。有點落在新零件裡時，先查是輪廓取錯了，還是那些點其實屬於銷孔這類應該排除的特徵。整體差多少可用 `compare_shapes.py` 看。
 
 ### 網格編修
 
