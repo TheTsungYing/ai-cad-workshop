@@ -71,7 +71,7 @@
 | 需求 | 向 AI 描述零件，它寫成 build123d 腳本並建模 | 繁體中文規則；功能件先以需求訪談（`skills/grilling/`）問清用途與限制，整理成含驗收條件的 `brief.md` 讓你確認 |
 | 建模與預覽 | 零件與組裝件，在即時預覽器旋轉檢視 | 每個設計一個資料夾 `models/<id>/`，設計尺寸集中在 `model.json` |
 | 改造下載的模型 | 讀入 STEP 後修改；STL 只能讀出尺寸，不能直接修改 | 記下來源、作者、授權與原檔的 SHA256；修改前先量原件，交付時比對哪些變了、哪些沒變（`tools/compare_measurements.py`）；MakerWorld 的 3MF 專案可拆成各物件的 STL（`tools/unpack_3mf.py`），並帶入檔案內的作者與授權；只有網格時量測網格（`tools/measure_mesh.py`），並以 Blender 腳本修改（見[改造既有模型](docs/setup.md#改造既有模型)） |
-| 匯出與交付 | 匯出 STEP、STL、3MF、GLB | 正式交付放進 `releases/rNNN/`，附重建用的 `source/` 快照，舊版保留；從交付的 STEP 讀回量測（`tools/measure_step.py`） |
+| 匯出與交付 | 匯出 STEP、STL、3MF、GLB | 正式交付放進 `releases/rNNN/`，附重建用的 `source/` 快照，舊版保留；從交付的 STEP 讀回量測（`tools/measure_step.py`）；事後發現不能用的版本標示作廢而不刪除，交付後才做的檢查另外歸檔（`tools/releases.py`） |
 | 可印性 | 可製造性檢查，涵蓋 3D 列印 | 記住你的印表機、噴嘴與材料（`tools/printers.py`），檢查時帶入這些設定，並核對成型尺寸（`tools/print_settings.py`）；交付前檢查零件轉成網格後有沒有破邊，並讓 Bambu Studio 在背景切片，讀回需不需要支撐、用料與預估時間，對照開工時確認的列印要求，例如不可用支撐（`tools/slice_report.py`，見[背景切片](docs/setup.md#背景切片)） |
 | 列印 | `print3d` 技能以 OrcaSlicer 切片，交給 Bambu Connect 或 Bambu Studio | 試印結果記在 `print-log.md`，作為下一版的修改依據 |
 
@@ -124,7 +124,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 - **擺法有數字可比**：新的功能件會把幾種擺法各切一次，列出支撐、用料與時間的差別並給建議，由你選（`tools/compare_orientations.py`，見[擺向比較](docs/setup.md#擺向比較)）。
 - **改造下載的模型也留紀錄**：記下來源與授權，修改前先量原件，交付時確認只有你要求的地方變了。有 STEP 的模型可以直接修改。只有 STL 或 3MF 時（例如 MakerWorld 的下載），AI 會重畫受影響的零件，或用 Blender 修改網格，並先說明哪些尺寸量不到、要靠切片和試印確認。
 - **FDM 可印性檢查**：依你的噴嘴、材料和成型尺寸檢查，警告和未檢查項目寫進紀錄。
-- **每版一個資料夾**：`releases/r001/`、`r002/`……保留 STEP、預覽圖、`release.md` 和重建用的原始程式快照，舊版不覆蓋。
+- **每版一個資料夾**：`releases/r001/`、`r002/`……保留 STEP、預覽圖、`release.md` 和重建用的原始程式快照，舊版不覆蓋。事後發現某一版不能用時標示作廢，之後切片與設備檢查就不會自動採用那一版的切片專案；交付後才做的檢查（例如強度估算）歸在該版的 `addenda/`，不改已交付的內容（`tools/releases.py`，見[作廢已交付的版本](docs/setup.md#作廢已交付的版本)）。
 - **試印紀錄**：告訴 AI 哪裡太緊、哪裡太鬆，它記在 `print-log.md`，下一版依此修改。
 
 完整範例：**[examples/desk-cable-clip/](examples/desk-cable-clip/)**（說明見 [examples/README.md](examples/README.md)）。
@@ -151,15 +151,18 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | AI 工作規則 | `AGENTS.md`，Claude Code 透過 `CLAUDE.md` 引入 |
 | 初始化步驟與建模命令 | `docs/setup.md` |
 | 印表機型號、原廠規格與來源 | `config/printer-catalog.json` |
+| 強度估算用的材料數值與來源 | `config/print-materials.json` |
 | 共用的設備預設 | `config/workshop.json` |
 | 這台電腦的印表機設定 | `config/workshop.local.json`（初始化時建立，不進 Git） |
 | 新模型的初始文件 | `templates/model/` |
 | 版本說明的範本 | `templates/release.md` |
+| 交付後補充的範本 | `templates/addendum.md` |
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
 | 量測 STL 網格、拆開 3MF 專案的工具 | `tools/measure_mesh.py`、`tools/unpack_3mf.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
 | 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
 | 比較幾種列印擺法的工具 | `tools/compare_orientations.py` |
+| 標示作廢版本、歸檔交付後補充的工具 | `tools/releases.py` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |
@@ -191,7 +194,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
   2. 把舊資料夾裡整個 `models/` 和 `config/workshop.local.json`（記過印表機才有）複製到新資料夾的相同位置。若你改過工作室本身的檔案（例如 `AGENTS.md`），也要自己把修改搬過去。
   3. 在新資料夾開啟 AI 工具，確認作品和印表機都在（例如請 AI 執行 `python tools/printers.py list`）之後，再處理舊資料夾。
 
-更新後可以執行 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。更新工作室不會更新 text-to-cad；它的版本檢查見[初始化說明](docs/setup.md#2-檢查工具)。
+更新後可以執行 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。更新工作室不會更新 text-to-cad；它的版本檢查見[初始化說明](docs/setup.md#2-檢查工具)。text-to-cad 有新版或上次自動更新失敗時，`check_setup.py` 會顯示出來，AI 也會告訴你；要不要更新由你決定。
 
 ## 來源與授權
 

@@ -38,10 +38,17 @@ python tools/check_setup.py
 | `Bambu Studio (optional): ...` | 找到的 Bambu Studio 位置，或 `not found ...`。切片時使用；交付前的[背景切片](#背景切片)也靠它，沒有時略過 |
 | `cad 0.11.xx` | text-to-cad 命令列的版本 |
 | `Note: this workshop was verified with cad 0.11.23; found ...` | 版本與參考版本不同。這是提示，不是錯誤；第 4 步的測試才是判準 |
+| `Update available: cad 0.11.25 (installed 0.11.22).` | cad 有新版。見 [cad 有新版或更新失敗時](#cad-有新版或更新失敗時) |
+| `Newest cad release unknown: ...` | cad 還沒查過最新版，或讀不到上次查到的結果。只是提示 |
+| `Last cad update attempt: ...` | cad 上次自動更新失敗或有警告，後面是它記下的原因 |
+| `cad doctor: ...` | `cad doctor` 發現 uv 在市集 App 的私有資料夾留了檔案（僅 Windows），照訊息處理 |
+| `cad doctor suggests: ...` | `cad doctor` 建議的下一步 |
+| `The workshop never updates cad by itself (AGENTS.md): ...` | 以上任何一項出現時附上：要不要更新由使用者決定 |
+| `cad doctor --json gave no report (...); update status unknown.` | 讀不到 `cad doctor` 的報告（例如較舊的 cad），更新狀態未知。只是提示 |
 | `Missing cad on PATH ...` | 沒有安裝 cad，進行第 3 步 |
 | `Setup incomplete, missing: ...` | 列出所有缺項，程式以失敗結束 |
 
-程式會先跑完所有檢查再回報，所以一次就能看到全部缺項。Blender 或 Bambu Studio 裝在自訂目錄時可能顯示找不到，請使用者確認實際位置即可，它們不影響初始化結果。下載頁：[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
+程式會先跑完所有檢查再回報，所以一次就能看到全部缺項。與 cad 更新有關的幾行都是提示，不影響結束碼；cad 已是最新版、上次更新也沒有問題時不會出現。Blender 或 Bambu Studio 裝在自訂目錄時可能顯示找不到，請使用者確認實際位置即可，它們不影響初始化結果。下載頁：[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
 
 ## 3. 安裝 text-to-cad（缺少時）
 
@@ -80,6 +87,14 @@ text-to-cad 有兩個部分，要分別確認：
 3. 執行 `cad doctor`，依最後一行的提示處理。
 
 僅 Windows：若 cad 回報 `uv left files in an app's private folder: ...`，表示之前曾在市集 App 的終端裡執行過 uv。照訊息在檔案總管刪除該資料夾（在該 App 裡刪除無效），再從一般 PowerShell 重新安裝。
+
+### cad 有新版或更新失敗時
+
+cad 會自己檢查新版並嘗試更新。更新失敗時，訊息通常只出現在預覽器或某一次命令的輸出，AI 不一定看得到。所以 `python tools/check_setup.py` 會讀 `cad doctor --json`，把下列情形印出來：有新版、上次更新失敗、uv 在 App 的私有資料夾留了檔案，以及 `cad doctor` 建議的處理方式。這一步不連網，也不改變任何東西；最新版本是 cad 上次查到後記下來的。
+
+AI 每次對話第一次用到 cad 之前會執行一次，有狀況就在回覆裡告知一次：目前版本、最新版本、失敗的原因與建議的處理方式。工作室不會自行更新 cad，要不要更新由使用者決定。
+
+決定更新時，由使用者在**一般的 PowerShell 或 Windows Terminal 視窗**執行 `cad update`，或重跑上面的一鍵安裝命令。`cad doctor` 回報 `uv left files in an app's private folder` 時，先照上一段刪除該資料夾。更新後重跑 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。不更新也可以繼續使用目前的版本，是否可用以第 4 步的測試為準。
 
 ## 4. 測試件驗收
 
@@ -242,7 +257,7 @@ python ../../tools/print_settings.py desk-cable-clip
 
 DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依序取：模型 `model.json` 的 `slicer_overrides.layer_height`、設定的 `layer_height_mm`（模型、具名設備、共用設定）、這次採用的 Bambu Studio 專案檔、[切片設定](#背景切片)的列印設定檔（工作室紀錄、Bambu Studio 目前選擇、原廠預設）。後兩種會在 `layer_height_mm` 那一列標明來源，例如 `[列印設定檔 0.20mm Standard @BBL A1（工作室紀錄）]`；這只影響檢查，不會寫入任何設定，JSON 的 `effective.layer_height_mm` 仍只代表明確設定的值，推得的值在 `check_layer_height`。有多個專案檔還沒選定、找不到 Bambu Studio 的設定資料夾，或用 `--device` 臨時換機時，層高維持 `to be confirmed` 並說明原因。
 
-設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
+設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。[標示作廢的版本](#作廢已交付的版本)會被跳過，並在輸出與 JSON 的 `warnings` 說明跳過了哪一版、改用哪一版；用 `--printer` 明確指定作廢版本的專案時照用，同樣附上提醒。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
 
 組裝 STEP 的圓孔會標出所屬實體編號與圓柱段長度。兩片各厚 3 mm 的板子若各有一個 Ø4 mm 孔，報告會列出兩筆孔位。兩孔同軸、等徑、首尾相接，且整個孔徑沿軸向穿出組裝件的路徑暢通時，另列一條長 6 mm 的貫通孔。JSON 中各孔的 `solid_index` 對應 `solids` 的編號，組裝貫通孔列在 `assembly_bores`。
 
@@ -259,7 +274,7 @@ python ../../tools/print_settings.py desk-cable-clip --measurements work/r001/me
 
 整件列印查整體外尺寸。每個實體確定各自獨立列印時可加 `--separate`。一個列印件含多個實體，或各件需要不同擺法時，逐件回讀實際定向的 STEP。外尺寸在範圍內之後，禁印區、裙邊、支撐與同盤排列仍需在切片器確認。材料提醒要有原廠依據，卡扣手感留待試印。
 
-切片專案的機型、口徑或可用範圍與模型設定有差異，先說明差異，確認本次專案或設備後再採計 DFM 結果。幾何 3MF 缺設備資料時，切片條件標待確認。重印時用 `--printer` 指定本次實際專案。
+切片專案的機型、口徑或可用範圍與模型設定有差異，先說明差異，確認本次專案或設備後再採計 DFM 結果。幾何 3MF 缺設備資料時，切片條件標待確認。重印時用 `--printer` 指定本次實際專案。`--measurements` 或 `--compare` 指到作廢版本裡的檔案時照常處理，並提醒那一版已作廢。
 
 H2D 的切片專案可能記錄整個平台的寬度。設備與專案都選 H2D 時，用 `--mode single` 或 `--mode dual` 指定本次模式，尺寸檢查與 DFM 才能套用對應的可用範圍。模式未知時，能先確認超出平台的尺寸，平台內的擺放仍待確認。
 
@@ -293,7 +308,7 @@ STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執
 
 設定的來源依序是：
 
-1. 該模型的 Bambu Studio 專案檔。用 `--project` 指定，或取最新一版 `bambu/` 內唯一的 3MF；有多個時會列出候選，`--no-project` 略過。
+1. 該模型的 Bambu Studio 專案檔。用 `--project` 指定，或取最新一版 `bambu/` 內唯一的 3MF；有多個時會列出候選，`--no-project` 略過。自動尋找時跳過[作廢的版本](#作廢已交付的版本)，報告的 `warnings` 會說明；`--project` 指定作廢版本的專案，或輸入檔位於作廢版本的資料夾時照做並提醒。
 2. 工作室記的切片設定。
 3. Bambu Studio 目前選的機型、列印設定與耗材。第一次切片時採用並記進 `config/workshop.local.json`，只在它的機型和工作室的機型相同時採用。
 4. 原廠預設：依工作室的機型與噴嘴，取該機型設定檔指定的預設列印設定與耗材。
@@ -410,10 +425,75 @@ python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-
    - `releases/r001/release.md` 與本版 `print-settings.json`，說明由 `templates/release.md` 開始填寫
    - `releases/r001/slice-report.json`（有背景切片時）。`_slice-check.gcode.3mf` 留在 `work/`
    - `releases/r001/orientation-report.json`（本版有做擺向比較時）
+   - `releases/r001/strength/`（交付前做了[強度估算](#強度估算)時）
    - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
 3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
 
 試片或局部件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。同一模型下的多個零件（例如盒身與盒蓋）以零件名稱命名輸出，例如 `body`、`lid`。
+
+交付之後，版本目錄裡的檔案維持交付時的內容。事後只有兩種追加，都用 `tools/releases.py` 寫入：作廢時 `release.md` 最上面的「狀態」列，以及末尾的「交付後補充」。
+
+### 作廢已交付的版本
+
+交付後才發現某一版不能用（例如裝不上、尺寸錯誤）時，不刪除、不改寫那一版，而是標示作廢。從根目錄執行：
+
+```powershell
+python tools/releases.py withdraw desk-cable-clip r001 --reason "卡扣內寬比線材小，夾不進去"
+python tools/releases.py status desk-cable-clip
+```
+
+`withdraw` 做兩件事：
+
+- 在 `model.json` 的 `release_status` 記下這一版的狀態、原因與日期。工具以這裡為準。
+
+  ```json
+  "release_status": {
+    "r001": {"status": "withdrawn", "reason": "卡扣內寬比線材小，夾不進去", "date": "2026-12-13", "superseded_by": "r002"}
+  }
+  ```
+
+- 把 `releases/r001/release.md` 最上面表格的「狀態」列改成 `**作廢，請勿列印**（日期）：原因。取代版本：r002`，其餘內容不動。舊的 `release.md` 沒有這一列時會補上；連表格都沒有時，在標題下加一行引言。
+
+修正用下一個版本號碼，作廢的號碼不重複使用。新版交付後再執行一次 `withdraw`，加上 `--superseded-by r002` 補記取代版本；重複執行只更新原因與取代版本，日期維持第一次的。標錯時用 `python tools/releases.py restore desk-cable-clip r001` 取消。`status` 列出每一版是有效還是作廢、存有幾個切片專案、有哪些交付後補充；加 `--json` 給程式讀。
+
+標示之後：
+
+- `print_settings.py`、`slice_report.py` 與 `compare_orientations.py` 自動尋找切片專案（含用專案推層高）時跳過作廢的版本，改用較舊而仍有效的版本；都沒有時當作沒有專案。輸出會說明跳過了哪一版。
+- 明確指定作廢版本的專案或檔案（`--printer`、`--project`、`--measurements`、`--compare`，或把那一版的 STEP 交給切片）時照做，並附上提醒。AI 看到提醒會轉告，確認是否真的要用那一版。
+- `release_status` 的格式有錯時，這些工具會報錯並指出檔案；記了不存在的版本只會提醒。
+
+誰決定作廢：依據是量測或干涉檢查這類幾何上可驗證的事實時，AI 會直接標示並在同一則回覆說明依據，不同意就 `restore`。依據是強度估算或其他推估時，AI 會先說明並取得同意才標示。
+
+### 交付後補充
+
+交付後才做的檢查或發現（強度估算、補做的干涉檢查、使用後的量測）不改已交付的內容，另外歸檔：
+
+```powershell
+python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估算"
+```
+
+它建立 `releases/r002/addenda/<日期>-strength/`，放入由 `templates/addendum.md` 起草的 `addendum.md`，並在 `release.md` 末尾的「交付後補充」表格追加一列（沒有這一節時補上整節），結論先寫「待填」。主題只用小寫英數字與連字號。同一天同一主題的資料夾已存在時會拒絕，沿用它或換一個主題。
+
+接著把重做這次檢查需要的輸入、腳本、結果摘要與圖放進那個資料夾，在 `addendum.md` 寫明檢查對象、方法、結果、限制與對本版的影響，再把結論填回 `release.md` 的那一列。可以重算的大檔留在 `work/`，在 `addendum.md` 註明位置。試印結果仍記在 `print-log.md`；會改變幾何的修改用下一個交付版本。
+
+### 強度估算
+
+使用者問到零件夠不夠強、會不會斷時，AI 用 text-to-cad 的 fea 技能（`cad step solve`）做線性靜力的初步估算。新功能件有明確受力時，需求確認會多問一題要不要做。規則見 `AGENTS.md` 的「強度檢查」。
+
+**第一次求解前要下載。** 求解用的是 cad 的 `calculix` 整合套件，第一次用到時才下載，內含求解器 CalculiX、網格產生器 Netgen 與它們用的 CAD 核心。先執行 `cad doctor` 看 `calculix` 一行：
+
+| `cad doctor` 顯示 | 意思 |
+| --- | --- |
+| `cad[calculix] 0.11.xx in <資料夾>` | 已安裝，可以直接求解 |
+| `cad[calculix] 0.11.xx, made on first need in <資料夾>: ...` | 還沒安裝，第一次求解時會下載到該資料夾 |
+
+上游 fea 技能的說明寫 Netgen 約 11 MB、CalculiX 約 13 MB。這是套件本身的大小；本機（Windows 11、cad 0.11.22）實測裝好的 `calculix` 環境連同它自己的 CAD 核心共 177 MB，放在 cad 的快取資料夾（`cad doctor` 的 `cache` 一行，本機是使用者資料夾下的 `.cache\cad`）。AI 會先說明要下載什麼、大小與位置，取得同意後才求解。交付流程用不到的其他整合套件（`kicad`、`mujoco`、`coacd`、`netgen`、`blender`）第一次使用前也一樣先問。
+
+**材料數值有來源。** `config/print-materials.json` 收錄 PLA 與 PETG 的彈性模數、強度與密度，每筆附原廠資料表、網址與查證日期，層內與層間分開記。原廠資料表沒有的欄位（例如蒲松比）是 `null`，要用時由 AI 說明採用的假設值並標示「假設」。使用者的耗材有對應來源時用該來源；沒有時強度取各來源的最低值再減去公差，彈性模數取各來源的最低值。
+
+**結果怎麼讀。** 估算把零件當成實心的等向材料，沒有計入填充率、壁數與列印缺陷，也不涵蓋疲勞、衝擊、潛變與溫度。受力會把層拉開的部位以層間強度判斷。AI 回報時會列出固定面與受力面、採用的材料數值與來源、峰值應力與位置、安全係數與最大位移，並附應力圖讓使用者確認固定與受力的位置。是否足夠仍以試印與實際使用為準。
+
+**放在哪裡。** 交付前做的估算放在該版的 `releases/rNNN/strength/`，寫入 `release.md` 的「強度估算」一節。交付後才做的依[交付後補充](#交付後補充)放在 `addenda/`。`result.vtu` 與 `result.glb` 可以重算，留在 `work/`。
 
 ### 與上游的差異
 
