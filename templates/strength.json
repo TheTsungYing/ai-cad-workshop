@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "material": {"name": "PLA"},
+  "layers": {"normal": "+Z"},
+  "margin": 2,
+  "faces": {
+    "mount_face": {
+      "label": "固定面：寫它實際靠在什麼上面",
+      "surface": "plane",
+      "normal": "-Z",
+      "center": {"z": 0.0},
+      "area_mm2": [100, 200]
+    },
+    "load_face": {
+      "label": "受力面：寫力作用在哪裡",
+      "surface": "plane",
+      "normal": "+Z",
+      "center": {"z": 10.0},
+      "area_mm2": [50, 100]
+    }
+  },
+  "cases": {
+    "hang": {
+      "label": "情境的名稱，例如：掛重",
+      "meaning": "這個情境代表什麼動作，力的大小是怎麼定的",
+      "fixtures": [{"faces": ["mount_face"], "type": "fixed"}],
+      "loads": [{"faces": ["load_face"], "type": "force", "vector_N": [0, 0, -10]}],
+      "judged_by": "across_layers",
+      "why": "受力會不會把層拉開，為什麼用層內（in_layer）或層間（across_layers）強度判讀"
+    }
+  }
+}
