@@ -123,6 +123,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 - **網格有破邊會擋下來**：模型本身有效、切片也通過，轉成網格後仍可能有破邊。交付前會檢查，有破邊就指出位置，修好才交付。
 - **擺法有數字可比**：新的功能件會把幾種擺法各切一次，列出支撐、用料與時間的差別並給建議，由你選（`tools/compare_orientations.py`，見[擺向比較](docs/setup.md#擺向比較)）。
 - **改版有憑據**：修改已交付的零件時，工具比對前後兩版的形狀，列出哪些區域變了、變了多少；「其他地方沒變」要有比對結果為證（`tools/compare_shapes.py`，見[前後版形狀比對](docs/setup.md#前後版形狀比對)）。
+- **強度初步估算**：你問到零件夠不夠強時，AI 依你描述的受力（哪裡固定、哪裡受力、多大）做一次初步估算，寫明材料數值的來源、層紋方向的假設與限制，並附圖讓你確認固定與受力的位置；是否足夠仍以試印為準（`tools/strength_check.py`，見[強度估算](docs/setup.md#強度估算)）。
 - **改造下載的模型也留紀錄**：記下來源與授權，修改前先量原件，交付時確認只有你要求的地方變了。有 STEP 的模型可以直接修改。只有 STL 或 3MF 時（例如 MakerWorld 的下載），AI 會重畫受影響的零件，或用 Blender 修改網格，並先說明哪些尺寸量不到、要靠切片和試印確認。
 - **FDM 可印性檢查**：依你的噴嘴、材料和成型尺寸檢查，警告和未檢查項目寫進紀錄。
 - **每版一個資料夾**：`releases/r001/`、`r002/`……保留 STEP、預覽圖、`release.md` 和重建用的原始程式快照，舊版不覆蓋。事後發現某一版不能用時標示作廢，之後切片與設備檢查就不會自動採用那一版的切片專案；交付後才做的檢查（例如強度估算）歸在該版的 `addenda/`，不改已交付的內容（`tools/releases.py`，見[作廢已交付的版本](docs/setup.md#作廢已交付的版本)）。
@@ -167,6 +168,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
 | 比較幾種列印擺法的工具 | `tools/compare_orientations.py` |
 | 標示作廢版本、歸檔交付後補充的工具 | `tools/releases.py` |
+| 強度初步估算的工具、受力情境的範本 | `tools/strength_check.py`、`templates/strength.json` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |
