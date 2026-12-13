@@ -501,7 +501,11 @@ def check_layer_height(config_dir, model_json=None, root=ROOT, dirs=None, projec
 
     book = printers.catalog(config_dir) if (config_dir / "printer-catalog.json").is_file() else {"models": {}}
     model_dir = Path(model_json).parent if model_json else None
-    candidates = print_settings.printer_projects(model_dir, project) if model_dir and not no_project else []
+    # A withdrawn release's project is passed over here as it is for the slice; the reminders go
+    # out with this result so that a caller that looks up no project itself still shows them.
+    candidates, reminders = (print_settings.saved_projects(model_dir, project, root)
+                             if model_dir and not no_project else ([], []))
+    warnings.extend(reminders)
     if len(candidates) > 1:
         notes.append("有多個 Bambu Studio 專案檔，選定專案檔後才能決定層高")
         return done()

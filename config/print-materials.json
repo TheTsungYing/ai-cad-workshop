@@ -1,0 +1,127 @@
+{
+  "format": 1,
+  "about": "列印材料的力學數值，供初步強度估算採用（規則見 AGENTS.md「強度檢查」）。只收錄讀過原廠文件的數值；查不到的欄位是 null，列在 pending。",
+  "units": {
+    "modulus": "MPa",
+    "strength": "MPa",
+    "density": "g/cm3"
+  },
+  "reading": {
+    "value": "[標稱值, 正負公差]",
+    "in_layer": "受力沿著層的方向（試片平躺或側立著印）",
+    "across_layers": "受力把層拉開的方向（層間）",
+    "strength.kind": "tensile yield strength（降伏強度）或 tensile strength（抗拉強度）。兩家原廠給的不是同一種量"
+  },
+  "materials": {
+    "PLA": {
+      "poisson_ratio": null,
+      "sources": [
+        {
+          "product": "Bambu PLA Basic",
+          "document": "Bambu Filament Technical Data Sheet V3.0, PLA Basic",
+          "url": "https://store.bblcdn.com/s1/default/58b85d0f3db94878854a28fdb8a0006e/Bambu_PLA_Basic_Technical_Data_Sheet.pdf",
+          "found_via": "https://asia.store.bambulab.com/products/pla-basic-filament 的「Filament TDS」連結",
+          "checked_on": "2026-12-13",
+          "method": "ISO 527, GB/T 1040",
+          "specimens": "噴嘴 220 °C、熱床 35 °C、200 mm/s、填充 100%；測試前以 55 °C 退火乾燥 8 小時",
+          "density": 1.24,
+          "modulus": {
+            "in_layer": [2580, 220],
+            "across_layers": [2060, 170]
+          },
+          "strength": {
+            "kind": "tensile strength",
+            "in_layer": [35, 4],
+            "across_layers": [31, 3]
+          }
+        },
+        {
+          "product": "Prusament PLA",
+          "document": "Technical datasheet, Prusament PLA by Prusa Polymers, Version 1.1, 27-07-2022",
+          "url": "https://www.matterhackers.com/r/xFvGl8",
+          "found_via": "經銷商的副本。官方頁 https://prusament.com/materials/pla/ 的連結是超過 10 MB 的 zip，沒有下載",
+          "checked_on": "2026-12-13",
+          "method": "ISO 527-1；層間強度為 Prusa Polymers 自訂方法",
+          "specimens": "Original Prusa i3 MK3、層高 0.20 mm、2 圈外牆、填充 100% rectilinear、噴嘴 215 °C、熱床 60 °C",
+          "density": 1.24,
+          "modulus": {
+            "in_layer": [2300, 100],
+            "in_layer_vertical_xz": [2400, 100],
+            "across_layers": null
+          },
+          "strength": {
+            "kind": "tensile yield strength",
+            "in_layer": [51, 3],
+            "in_layer_vertical_xz": [59, 2],
+            "across_layers": [17, 3],
+            "across_layers_row": "Interlayer Adhesion"
+          }
+        }
+      ]
+    },
+    "PETG": {
+      "poisson_ratio": null,
+      "sources": [
+        {
+          "product": "Prusament PETG",
+          "document": "Technical datasheet, Prusament PETG by Prusa Polymers, Version 1.1, 16-02-2022",
+          "url": "https://storage.googleapis.com/prusa3d-content-prod-14e8-wordpress-prusament-prod/2023/10/9f8d2165-tds_prusament-petg_n_en.pdf",
+          "found_via": "https://prusament.com/materials/prusament-petg/ 的「Download tech sheet」連結",
+          "checked_on": "2026-12-13",
+          "method": "ISO 527-1；層間強度為 Prusa Polymers 自訂方法",
+          "specimens": "Original Prusa i3 MK3、層高 0.20 mm、2 圈外牆、填充 100% rectilinear、噴嘴 250 °C、熱床 80 °C",
+          "density": 1.27,
+          "modulus": {
+            "in_layer": [1500, 100],
+            "in_layer_vertical_xz": [1600, 100],
+            "across_layers": null
+          },
+          "strength": {
+            "kind": "tensile yield strength",
+            "in_layer": [47, 2],
+            "in_layer_vertical_xz": [50, 1],
+            "across_layers": [18, 4],
+            "across_layers_row": "Interlayer Adhesion"
+          }
+        },
+        {
+          "product": "Bambu PETG Matte",
+          "document": "TDS of Bambu PETG Matte V1.0",
+          "url": "https://store.bblcdn.com/s1/default/33dab07048064d81a6e0a19aef5936a4/PETG_Matte.pdf",
+          "found_via": "https://asia.store.bambulab.com/products/petg-matte 的「Filament TDS」連結",
+          "checked_on": "2026-12-13",
+          "method": "ISO 527, GB/T 1040",
+          "specimens": "PETG Matte Violet，列印前 60 °C 烘 8 小時；H2D、0.4 mm 硬化鋼噴嘴、噴嘴 245 °C、熱床 70 °C、221 mm/s、填充 100%",
+          "note": "霧面配方，密度與模數都明顯高於上列 Prusament PETG，不能代表 PETG HF 或 PETG Basic",
+          "density": 1.37,
+          "modulus": {
+            "in_layer": [3349, 130],
+            "across_layers": [3174, 50]
+          },
+          "strength": {
+            "kind": "tensile strength",
+            "in_layer": [42.9, 1],
+            "across_layers": [30.1, 1]
+          }
+        }
+      ]
+    }
+  },
+  "pending": [
+    {
+      "what": "PLA 與 PETG 的蒲松比",
+      "why": "上列原廠資料表都沒有這一項。要求解時由建模者說明採用的假設值並標示「假設」",
+      "checked_on": "2026-12-13"
+    },
+    {
+      "what": "Bambu PETG HF、PETG Basic",
+      "why": "官方商店的 petg-hf 頁面轉到 PETG Matte，沒有找到這兩種的資料表；第三方副本無法讀取，沒有採用",
+      "checked_on": "2026-12-13"
+    },
+    {
+      "what": "Bambu PLA Basic、Bambu PETG Matte 的降伏強度",
+      "why": "資料表只列抗拉強度",
+      "checked_on": "2026-12-13"
+    }
+  ]
+}

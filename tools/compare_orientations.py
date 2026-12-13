@@ -30,11 +30,12 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from . import measure_mesh, print_settings, printers, slice_report as sr
+    from . import measure_mesh, print_settings, printers, releases, slice_report as sr
 else:
     import measure_mesh
     import print_settings
     import printers
+    import releases
     import slice_report as sr
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -421,6 +422,12 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
     output.mkdir(parents=True, exist_ok=True)
     doc = new_doc(model_json.parent, where, file, path, output, count)
     doc["print_requirements"] = requirements
+    # The slices get turned copies from the output folder, so the file given here is the one to
+    # check against the withdrawn releases.
+    note = releases.input_note(path, model_json.parent,
+                               releases.check_status(model_data.get("release_status"), where))
+    if note:
+        doc["warnings"].append(note)
 
     def fail(reason, status="failed", code=EXIT_FAILED):
         doc.update(status=status, exit_code=code, reason=reason)
@@ -500,7 +507,7 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
     doc["slice_report"] = sliced.get("report_file")
     doc.update(app_version=sliced.get("app_version"), material=sliced.get("material"),
                material_source=sliced.get("material_source"))
-    doc["warnings"].extend(sliced.get("warnings", []))
+    print_settings.add_notes(doc["warnings"], sliced.get("warnings", []))
     for row, part in zip(rows, sliced["parts"]):
         row["slice"] = sliced_figures(part, requirements)
         row["requirements"] = part.get("requirements", [])

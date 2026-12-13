@@ -1210,5 +1210,93 @@ class MeshFixtureTest(unittest.TestCase):
             self.assertAlmostEqual(data["volume_mm3"], 10 * 20 * 10 + 40 * 5 * 10)
 
 
+class WithdrawnReleaseTest(Workshop):
+    """model.json release_status: a withdrawn release's project is never picked unnoticed."""
+
+    RECORD = {"status": "withdrawn", "reason": "裝不上", "date": "2026-12-12"}
+    SAID = "（2026-12-12 作廢：裝不上）"
+
+    def withdraw(self, *names, **extra):
+        self.model(release_status={name: dict(self.RECORD, **extra) for name in names})
+
+    def test_newest_project_of_a_withdrawn_release_is_passed_over(self):
+        self.project(release="r002", layer_height="0.28")
+        older = self.project(release="r001")
+        self.withdraw("r002")
+        code, out, err = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 0, err)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        note = f"略過作廢版本 r002{self.SAID}的切片專案 1 個，改用 r001 的專案。"
+        self.assertEqual((saved["settings_route"], saved["project"]), ("project", "releases/r001/bambu/A1.3mf"))
+        self.assertEqual(saved["warnings"].count(note), 1)
+        self.assertIn(str(older.resolve()), saved["parts"][0]["runs"]["configured"]["argv"])
+        self.assertEqual(out.count("提醒：" + note), 1)
+
+    def test_only_a_withdrawn_release_has_projects(self):
+        self.project(release="r001")
+        self.withdraw("r001", superseded_by="r002")
+        (self.model_dir / "releases" / "r002").mkdir()
+        doc = self.report(self.stl("ok_x.stl"))
+        self.assertEqual((doc["settings_route"], doc["project"], doc["exit_code"]), ("presets", None, 0))
+        self.assertIn("略過作廢版本 r001（2026-12-12 作廢：裝不上；取代版本 r002）的切片專案 1 個，"
+                      "沒有其他版本存有專案。", doc["warnings"])
+        # --no-project never looked: nothing to say.
+        doc = self.report(self.stl("ok_x.stl"), no_project=True)
+        self.assertFalse(any("作廢" in w for w in doc["warnings"]))
+
+    def test_named_project_of_a_withdrawn_release_is_used(self):
+        project = self.project(release="r001")
+        self.project(release="r002")
+        self.withdraw("r001")
+        for given in ("releases/r001/bambu/A1.3mf", str(project)):
+            with self.subTest(given):
+                doc = self.report(self.stl("ok_x.stl"), project=given)
+                self.assertEqual((doc["project"], doc["status"], doc["exit_code"]),
+                                 ("releases/r001/bambu/A1.3mf", "ok", 0))
+                self.assertEqual(doc["warnings"].count(f"指定的切片專案屬於作廢版本 r001{self.SAID}，仍照指定使用。"), 1)
+
+    def test_input_file_of_a_withdrawn_release_is_sliced_with_a_reminder(self):
+        self.withdraw("r001")
+        old = box_stl(self.model_dir / "releases" / "r001" / "ok_old.stl")
+        code, out, err = self.cli("part", old, self.stl("ok_new.stl"), "--output", self.out)
+        self.assertEqual(code, 0, err)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        note = f"輸入檔 ok_old.stl 在作廢版本 r001{self.SAID}的資料夾內，仍照指定處理。"
+        first, second = saved["parts"]
+        self.assertEqual((first["status"], second["status"]), ("ok", "ok"))
+        self.assertIn(note, first["warnings"])
+        self.assertFalse(any("作廢" in w for w in second["warnings"] + saved["warnings"]))
+        self.assertEqual(out.count("提醒：" + note), 1)
+
+    def test_reminders_are_kept_when_nothing_is_sliced(self):
+        self.withdraw("r001", "r09")
+        old = box_stl(self.model_dir / "releases" / "r001" / "ok_old.stl")
+        code, _, _ = self.cli("part", old, "--output", self.out, command=None)
+        self.assertEqual(code, 3)
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(saved["warnings"], ["release_status 記了 r09，但 releases/r09/ 不存在。"])
+        self.assertTrue(any("作廢版本 r001" in w for w in saved["parts"][0]["warnings"]))
+
+    def test_a_release_without_a_folder_is_said_once_on_the_presets_route(self):
+        # The workshop's settings are resolved again for the presets, and say the same reminder.
+        self.withdraw("r09")
+        note = "release_status 記了 r09，但 releases/r09/ 不存在。"
+        for no_project in (False, True):
+            with self.subTest(no_project=no_project):
+                doc = self.report(self.stl("ok_x.stl"), no_project=no_project)
+                self.assertEqual((doc["settings_route"], doc["exit_code"]), ("presets", 0))
+                self.assertEqual(doc["warnings"].count(note), 1)
+        code, out, err = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.count("提醒：" + note), 1)
+
+    def test_malformed_status_exits_1(self):
+        self.model(release_status={"r001": {"status": "withdrawn", "reason": "x"}})
+        code, out, err = self.cli("part", self.stl("ok_x.stl"), "--output", self.out)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("release_status.r001.date", err)
+        self.assertFalse(self.slicer_calls())
+
+
 if __name__ == "__main__":
     unittest.main()

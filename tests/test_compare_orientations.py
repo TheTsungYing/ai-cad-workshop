@@ -628,5 +628,48 @@ class BambuStudioIntegrationTest(unittest.TestCase):
             self.assertIn("在模型腳本以 bd.Rot(lying) 轉向後重新匯出", co.format_text(doc))
 
 
+class WithdrawnReleaseTest(Workshop):
+    RECORD = {"status": "withdrawn", "reason": "裝不上", "date": "2026-12-12"}
+
+    def test_input_file_of_a_withdrawn_release_is_compared_with_a_reminder(self):
+        self.model(release_status={"r001": self.RECORD})
+        old = base.box_stl(self.model_dir / "releases" / "r001" / "cube.stl")
+        code, out, err = self.run_cli("part", old, "--output", self.out)
+        self.assertEqual(code, 0, err)
+        saved = json.loads((self.out / co.REPORT_NAME).read_text(encoding="utf-8"))
+        note = "輸入檔 cube.stl 在作廢版本 r001（2026-12-12 作廢：裝不上）的資料夾內，仍照指定處理。"
+        self.assertEqual(saved["warnings"].count(note), 1)
+        self.assertEqual(out.count("提醒：" + note), 1)
+        # The turned copies it slices are not in the release folder: no reminder per orientation.
+        self.assertFalse(any("作廢" in w for row in saved["orientations"] for w in row["warnings"]))
+
+    def test_project_reminders_come_through_once(self):
+        self.project(release="r002")
+        self.project(release="r001")
+        self.model(release_status={"r002": self.RECORD})
+        doc = self.compare(self.stl("cube.stl"))
+        self.assertEqual(doc["exit_code"], 0, doc["reason"])
+        note = "略過作廢版本 r002（2026-12-12 作廢：裝不上）的切片專案 1 個，改用 r001 的專案。"
+        self.assertEqual(doc["warnings"].count(note), 1)
+        doc = self.compare(self.stl("cube.stl"), project="releases/r002/bambu/A1.3mf")
+        self.assertEqual(doc["warnings"].count("指定的切片專案屬於作廢版本 r002（2026-12-12 作廢：裝不上），仍照指定使用。"), 1)
+
+    def test_a_release_without_a_folder_is_said_once(self):
+        self.model(release_status={"r09": self.RECORD})
+        note = "release_status 記了 r09，但 releases/r09/ 不存在。"
+        doc = self.compare(self.stl("cube.stl"))
+        self.assertEqual(doc["exit_code"], 0, doc["reason"])
+        self.assertEqual(doc["warnings"].count(note), 1)
+        self.project(release="r001")
+        doc = self.compare(self.stl("cube.stl"))
+        self.assertEqual(doc["warnings"].count(note), 1)
+
+    def test_malformed_status_exits_1(self):
+        self.model(release_status={"r1": {"status": "gone"}})
+        code, out, err = self.run_cli("part", self.stl("cube.stl"), "--output", self.out)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("release_status.r1.status", err)
+
+
 if __name__ == "__main__":
     unittest.main()

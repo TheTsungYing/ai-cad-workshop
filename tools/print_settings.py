@@ -43,10 +43,11 @@ FILAMENT_ALIASES = {
 
 
 if __package__:
-    from . import printers, print_checks
+    from . import printers, print_checks, releases
 else:
     import printers
     import print_checks
+    import releases
 
 SettingsError = printers.SettingsError
 check_value = printers.check_value
@@ -98,24 +99,57 @@ def format_number(value):
     return str(value)
 
 
-def printer_projects(model_dir, selected=None):
-    """Return the requested project, or the choices in the newest release with saved projects."""
+def saved_projects(model_dir, selected=None, root=None, skip=False):
+    """(projects, reminders): the requested project, or the choices in the newest release that
+    has saved projects and is not withdrawn (model.json release_status).
+
+    The reminders say which withdrawn release was passed over, that a project named by hand lies
+    in a withdrawn release (it is used all the same), and which recorded release has no folder.
+    `skip` (--no-project) looks for no project and keeps the last of those reminders only.
+    """
+    model_dir = Path(model_dir)
+    status = releases.model_status(model_dir, root)
+    notes = releases.missing_notes(model_dir, status)
+    if skip:
+        return [], notes
     if selected is not None:
         path = (model_dir / selected).resolve()
         if path.suffix.lower() != ".3mf" or not path.is_file():
             raise SettingsError(f"expected a saved Bambu Studio .3mf file at {path}")
-        return [show_path(path, model_dir)]
-    releases = []
-    for folder in (model_dir / "releases").glob("r*"):
-        match = re.fullmatch(r"r(\d+)", folder.name)
-        if match and folder.is_dir():
-            releases.append((int(match.group(1)), folder))
-    for _, folder in sorted(releases, reverse=True):
+        release = releases.release_of(path, model_dir)
+        if release in status:
+            notes.append(releases.project_note(release, status[release]))
+        return [show_path(path, model_dir)], notes
+    passed = []
+    for _, folder in reversed(releases.release_folders(model_dir)):
         files = sorted(f.relative_to(model_dir).as_posix() for f in (folder / "bambu").glob("*")
                        if f.suffix.lower() == ".3mf" and f.is_file())
-        if files:
-            return files
-    return []
+        if not files:
+            continue
+        if folder.name in status:
+            # Withdrawn: its project must not become this slice's settings unnoticed.
+            passed.append((folder.name, len(files)))
+            continue
+        return files, notes + [releases.skipped_note(name, status[name], count, folder.name)
+                               for name, count in passed]
+    return [], notes + [releases.skipped_note(name, status[name], count, None) for name, count in passed]
+
+
+def printer_projects(model_dir, selected=None):
+    """The projects of saved_projects(), without its reminders."""
+    return saved_projects(model_dir, selected)[0]
+
+
+def add_notes(warnings, notes):
+    """Append the reminders not yet listed: the same one can come from more than one lookup."""
+    warnings.extend(note for note in dict.fromkeys(notes) if note not in warnings)
+
+
+def input_notes(model_json, paths, root=None):
+    """Reminders for files given by hand that lie in a withdrawn release's folder."""
+    model_dir = Path(model_json).parent
+    status = releases.read_status(model_json, root)
+    return [note for note in (releases.input_note(path, model_dir, status) for path in paths) if note]
 
 
 def device_layers(config_dir, model_json, root, book, device_name, mode):
@@ -219,7 +253,9 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
     # With --printer the 3MF supplies nozzle and build volume; flags given would win over it.
     if printer is not None and model_json is None:
         raise SettingsError("give the model id or folder with --printer")
-    projects = printer_projects(Path(model_json).parent, printer) if model_json is not None and not no_project else []
+    projects, project_notes = (saved_projects(Path(model_json).parent, printer, root, skip=no_project)
+                               if model_json is not None else ([], []))
+    add_notes(warnings, project_notes)
     printer_file = projects[0] if len(projects) == 1 else None
     printer_common = layer
 
@@ -276,7 +312,7 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
         "printer_dfm_commands": printer_commands,
         "check_layer_height": check_layer,
     }
-    warnings.extend(check_layer.get("warnings") or [])
+    add_notes(warnings, check_layer.get("warnings") or [])
     if spec or name:
         result.update(printer_profile=name, specifications=spec)
         if conflict and volume != confirmed:
@@ -395,6 +431,11 @@ def main(argv=None, root=ROOT, dirs=None):
         result = resolve(Path(root) / "config", model_json, root, printer=args.printer,
                          device_name=args.device, mode=args.mode, no_project=args.no_project,
                          check_layer=check_layer)
+        given = [*(args.measurements or []), *([args.compare] if args.compare else [])]
+        notes = input_notes(model_json, given, root) if model_json and given else []
+        if notes:
+            # Before assess(): a snapshot it saves carries these too.
+            add_notes(result.setdefault("warnings", []), notes)
         print_checks.assess(result, args, model_json, root)
     except (SettingsError, OSError) as error:
         print(f"print_settings: error: {error}", file=sys.stderr)

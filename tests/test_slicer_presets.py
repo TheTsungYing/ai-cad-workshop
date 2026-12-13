@@ -584,6 +584,23 @@ class SlicerPresetsTest(unittest.TestCase):
         with self.assertRaisesRegex(sp.SettingsError, "filaments"):
             self.choose()
 
+    def test_layer_is_not_taken_from_a_withdrawn_release_s_project(self):
+        self.legacy()
+        model = self.layer_model()
+        data = json.loads(model.read_text(encoding="utf-8"))
+        data["release_status"] = {"r001": {"status": "withdrawn", "reason": "裝不上", "date": "2026-12-12"}}
+        self.write(model, data)
+        self.project(model, "a1.3mf")
+        layer = self.layer(model)
+        self.assertEqual((layer["mm"], layer["origin"]), (0.2, "preset"))
+        self.assertEqual(layer["warnings"],
+                         ["略過作廢版本 r001（2026-12-12 作廢：裝不上）的切片專案 1 個，沒有其他版本存有專案。"])
+        # Named by hand it is used, and said.
+        layer = self.layer(model, project="releases/r001/bambu/a1.3mf")
+        self.assertEqual((layer["mm"], layer["origin"]), (0.16, "project"))
+        self.assertEqual(layer["warnings"], ["指定的切片專案屬於作廢版本 r001（2026-12-12 作廢：裝不上），仍照指定使用。"])
+        self.assertNotIn("warnings", self.layer(model, no_project=True))
+
 
 if __name__ == "__main__":
     unittest.main()

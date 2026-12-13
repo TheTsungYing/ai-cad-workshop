@@ -36,12 +36,13 @@ import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
 if __package__:
-    from . import measure_mesh, print_checks, print_settings, printers, slicer_presets
+    from . import measure_mesh, print_checks, print_settings, printers, releases, slicer_presets
 else:
     import measure_mesh
     import print_checks
     import print_settings
     import printers
+    import releases
     import slicer_presets
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -818,6 +819,7 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
     model_data = printers.read_json(model_json, root)
     overrides = slicer_overrides(model_data, where)
     requirements = print_requirements(model_data, where)
+    withdrawn = releases.check_status(model_data.get("release_status"), where)
     settings = print_settings.resolve(config, model_json, root, no_project=True)
     output = (cwd / output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -829,12 +831,17 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
            "app": APP, "app_version": None, "executable": None, "output": str(output),
            "settings_route": None, "project": None, "presets": None, "material": None,
            "material_source": None, "overrides": [], "print_requirements": requirements,
-           "requirements_met": None, "mesh_closed": None, "warnings": [], "parts": []}
+           "requirements_met": None, "mesh_closed": None,
+           "warnings": releases.missing_notes(model_dir, withdrawn), "parts": []}
     parts, used = [], set()
     for given in files:
         path = (cwd / given).resolve()
         part = new_part(given, path)
         part["stem"] = unique_stem(path, used)
+        # A file of a withdrawn release is sliced as asked, with a reminder on that part.
+        note = releases.input_note(path, model_dir, withdrawn)
+        if note:
+            part["warnings"].append(note)
         parts.append(part)
     doc["parts"] = parts
     # Meshes first: whether they are closed is a question about the geometry, not the slicer.
@@ -869,7 +876,9 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
         doc["executable"] = " ".join(map(str, command))
 
     # Which settings.
-    candidates = [] if no_project else print_settings.printer_projects(model_dir, project)
+    # A withdrawn release's saved project is passed over; one named with --project is used.
+    candidates, reminders = print_settings.saved_projects(model_dir, project, root, skip=no_project)
+    print_settings.add_notes(doc["warnings"], reminders)
     if len(candidates) > 1:
         return skip_all("有多個 Bambu Studio 專案檔，請用 --project 指定本次要用的，或用 --no-project 改用"
                         "工作室的切片設定：" + "、".join(candidates))
@@ -906,7 +915,8 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
             choice = slicer_presets.choose(config, model_json, root, filament=filament, dirs=dirs, remember=remember)
         except SettingsError as error:
             return skip_all(f"無法決定切片設定：{error}")
-        doc["warnings"].extend(choice.get("warnings", []))
+        # The workshop's settings are resolved again for the presets and repeat the reminders above.
+        print_settings.add_notes(doc["warnings"], choice.get("warnings", []))
         doc["material"], doc["material_source"] = choice["material"], choice["material_source"]
         if choice["status"] != "ok":
             return skip_all(choice["reason"])

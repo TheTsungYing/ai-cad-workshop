@@ -321,6 +321,115 @@ class PrintSettingsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("missing.3mf", err)
 
+    # -- withdrawn releases (model.json release_status) --------------------
+
+    def withdrawn_model(self, *names, **extra):
+        record = {"status": "withdrawn", "reason": "裝不上", "date": "2026-12-12"}
+        return self.write(self.root / "models" / "part" / "model.json",
+                          {"name": "x", "parameters_mm": {}, "print_overrides": {},
+                           "release_status": {name: dict(record, **extra) for name in names}})
+
+    def test_withdrawn_newest_release_is_passed_over_with_a_reminder(self):
+        model = self.withdrawn_model("r003", superseded_by="r004")
+        self.write(model.parent / "releases/r003/bambu/a.3mf", "x")
+        self.write(model.parent / "releases/r003/bambu/b.3mf", "x")
+        self.write(model.parent / "releases/r002/bambu/good.3mf", "x")
+        self.write(model.parent / "releases/r001/bambu/old.3mf", "x")
+        (model.parent / "releases/r004").mkdir()
+        note = "略過作廢版本 r003（2026-12-12 作廢：裝不上；取代版本 r004）的切片專案 2 個，改用 r002 的專案。"
+        self.assertEqual(ps.saved_projects(model.parent), (["releases/r002/bambu/good.3mf"], [note]))
+        self.assertEqual(ps.printer_projects(model.parent), ["releases/r002/bambu/good.3mf"])
+        result = self.resolve(model)
+        self.assertEqual(result["printer_file"], "releases/r002/bambu/good.3mf")
+        self.assertEqual(result["warnings"].count(note), 1)
+        code, out, _ = self.run_cli("part")
+        self.assertEqual(code, 0)
+        self.assertIn("提醒：" + note, out)
+        self.assertEqual(out.count(note), 1)
+        self.assertIn("--printer releases/r002/bambu/good.3mf", out)
+        code, out, _ = self.run_cli("part", "--json")
+        self.assertEqual(json.loads(out)["warnings"].count(note), 1)
+        # --no-project looks at no project: nothing was passed over.
+        code, out, _ = self.run_cli("part", "--no-project")
+        self.assertNotIn("作廢", out)
+
+    def test_withdrawn_release_older_than_the_chosen_one_is_not_mentioned(self):
+        model = self.withdrawn_model("r001")
+        self.write(model.parent / "releases/r002/bambu/good.3mf", "x")
+        self.write(model.parent / "releases/r001/bambu/old.3mf", "x")
+        self.assertEqual(ps.saved_projects(model.parent), (["releases/r002/bambu/good.3mf"], []))
+        self.assertFalse(any("作廢" in w for w in self.resolve(model).get("warnings", [])))
+
+    def test_every_release_with_projects_withdrawn_leaves_none(self):
+        model = self.withdrawn_model("r001", "r002")
+        self.write(model.parent / "releases/r002/bambu/b.3mf", "x")
+        self.write(model.parent / "releases/r001/bambu/a.3mf", "x")
+        files, notes = ps.saved_projects(model.parent)
+        self.assertEqual(files, [])
+        self.assertEqual(notes, ["略過作廢版本 r002（2026-12-12 作廢：裝不上）的切片專案 1 個，沒有其他版本存有專案。",
+                                 "略過作廢版本 r001（2026-12-12 作廢：裝不上）的切片專案 1 個，沒有其他版本存有專案。"])
+        result = self.resolve(model)
+        self.assertIsNone(result["printer_file"])
+        self.assertEqual(result["printer_dfm_commands"], [])
+        self.assertEqual([w for w in result["warnings"] if "作廢" in w], notes)
+
+    def test_named_project_of_a_withdrawn_release_is_used_with_a_reminder(self):
+        model = self.withdrawn_model("r001")
+        project = "releases/r001/bambu/old.3mf"
+        file = self.write(model.parent / project, "x")
+        self.write(model.parent / "releases/r002/bambu/good.3mf", "x")
+        note = "指定的切片專案屬於作廢版本 r001（2026-12-12 作廢：裝不上），仍照指定使用。"
+        for arg in (project, str(file)):
+            with self.subTest(arg=arg):
+                code, out, _ = self.run_cli("part", "--printer", arg, "--json")
+                self.assertEqual(code, 0)
+                result = json.loads(out)
+                self.assertEqual(result["printer_file"], project)
+                self.assertEqual(result["warnings"].count(note), 1)
+        # A project of a release that is not withdrawn says nothing.
+        code, out, _ = self.run_cli("part", "--printer", "releases/r002/bambu/good.3mf", "--json")
+        self.assertNotIn("作廢", out)
+
+    def test_measurements_and_snapshot_of_a_withdrawn_release_are_reminded(self):
+        self.local(printer="A1", build_volume_mm=[256, 256, 256])
+        model = self.withdrawn_model("r001", superseded_by="r002")
+        (model.parent / "work").mkdir()
+        old = model.parent / "releases" / "r001"
+        measured = self.write(old / "part_r001.measure.json", {
+            "file": "part_r001.step", "valid": True, "solid_count": 1,
+            "bounds": {"size": [10, 20, 30]}, "solids": [{"index": 1, "bounds": {"size": [10, 20, 30]}}]})
+        record = "r001（2026-12-12 作廢：裝不上；取代版本 r002）"
+        target = model.parent / "work" / "settings.json"
+        code, out, err = self.run_cli("part", "--measurements", str(measured), "--snapshot", str(target))
+        self.assertEqual(code, 0, err)
+        note = f"輸入檔 part_r001.measure.json 在作廢版本 {record}的資料夾內，仍照指定處理。"
+        self.assertIn("提醒：" + note, out)
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(saved["warnings"], [note])
+        # Reprinting a withdrawn release: its settings snapshot is compared, with the reminder.
+        snapshot = old / "print-settings.json"
+        target.replace(snapshot)
+        code, out, err = self.run_cli("part", "--compare", str(snapshot), "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["warnings"],
+                         [f"輸入檔 print-settings.json 在作廢版本 {record}的資料夾內，仍照指定處理。"])
+        # The same files outside releases/ say nothing.
+        elsewhere = self.write(model.parent / "work" / "m.json", json.loads(measured.read_text(encoding="utf-8")))
+        code, out, _ = self.run_cli("part", "--measurements", str(elsewhere), "--json")
+        self.assertNotIn("warnings", json.loads(out))
+
+    def test_recorded_release_without_a_folder_is_reminded_and_bad_records_fail(self):
+        model = self.withdrawn_model("r01")
+        self.write(model.parent / "releases/r001/bambu/a.3mf", "x")
+        note = "release_status 記了 r01，但 releases/r01/ 不存在。"
+        for argv in (("part", "--json"), ("part", "--no-project", "--json")):
+            code, out, _ = self.run_cli(*argv)
+            self.assertEqual(json.loads(out)["warnings"].count(note), 1, argv)
+        self.write(model, {"name": "x", "print_overrides": {}, "release_status": {"r001": {"status": "gone"}}})
+        code, out, err = self.run_cli("part")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("models/part/model.json: release_status.r001.status", err)
+
 
 if __name__ == "__main__":
     unittest.main()
