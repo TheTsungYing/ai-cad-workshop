@@ -238,7 +238,9 @@ python ../../tools/print_settings.py desk-cable-clip
 | 命令 | 用途 |
 | --- | --- |
 | `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明 |
-| `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令 |
+| `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令。沒有明確設定層高時，帶入這次切片會用的層高 |
+
+DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依序取：模型 `model.json` 的 `slicer_overrides.layer_height`、設定的 `layer_height_mm`（模型、具名設備、共用設定）、這次採用的 Bambu Studio 專案檔、[切片設定](#背景切片)的列印設定檔（工作室紀錄、Bambu Studio 目前選擇、原廠預設）。後兩種會在 `layer_height_mm` 那一列標明來源，例如 `[列印設定檔 0.20mm Standard @BBL A1（工作室紀錄）]`；這只影響檢查，不會寫入任何設定，JSON 的 `effective.layer_height_mm` 仍只代表明確設定的值，推得的值在 `check_layer_height`。有多個專案檔還沒選定、找不到 Bambu Studio 的設定資料夾，或用 `--device` 臨時換機時，層高維持 `to be confirmed` 並說明原因。
 
 設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
 
@@ -277,10 +279,11 @@ python ../../tools/slice_report.py desk-cable-clip work/r001/desk-cable-clip_r00
 
 STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執行中；STL 與 3MF 直接使用。零件照檔案的座標軸切，不自動轉向。
 
-它回報六項：
+它回報七項：
 
 | 項目 | 怎麼得到 |
 | --- | --- |
+| 網格是否封閉 | 切片前量測要切的網格；輸入是 STEP 時另以 0.01 mm 轉一份一起檢查。不需要 Bambu Studio |
 | 需不需要支撐 | 設定沒開支撐時多切一次並打開支撐，看有沒有產生支撐料。沒開支撐的切片一定沒有支撐，不能拿來判斷 |
 | 支撐約幾克 | 把 G-code 裡支撐區段的擠出量加總，是估算值 |
 | 總用料 | 切片器的數字 |
@@ -305,6 +308,25 @@ STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執
 | `skipped` | 找不到 Bambu Studio，或無法決定設定 | 3 |
 
 `failed`、`untrusted` 與 `skipped` 都不擋交付：照常交付模型，`release.md` 的切片進度維持待確認並寫明原因。
+
+切片器程序異常結束（結束碼不是 0，也沒有留下結果）時，工具會自動再跑一次，並在該零件的提醒註明「重試後成功」，或在原因註明「重試一次後仍然失敗」。切片器自己回報的錯誤碼（例如 -100）與逾時不重試。
+
+輸出資料夾裡上一次的檔案刪不掉時（有程式開著其中的檔案，或終端機的工作目錄在裡面），工具會等一下再試，仍然不行就回報「無法清除上一次的輸出」和路徑，只有那個零件是 `failed`。關閉占用的程式後重跑，或換一個 `--output`。
+
+#### 網格是否封閉
+
+STEP 的實體有效、切片也通過，轉成網格後仍可能有破邊，例如溝紋漸淡到零深度留下的薄邊。切片器遇到這種網格多半照切，數字卻可能不對。工具在切片前量測網格，每個零件多一列：
+
+```text
+網格            封閉（切片用的網格與 0.01 mm 的網格）
+網格            不封閉：切片用的網格 4 條破邊，位於 x 4.5–6.2、y -15.9–-14.6、z 58.1–60.5；0.01 mm 的網格 4 條破邊
+```
+
+- 檢查兩份：要切的那一份，以及輸入是 STEP 時另以 0.01 mm 轉出的一份（放在 `mesh-check/`，不拿去切片）。`--tolerance` 已經是 0.01 或更細時只檢查一份。STL 輸入檢查檔案本身；3MF 輸入不檢查。
+- 有破邊（只被一個三角形用到的邊）就是不封閉，並列出破邊所在的範圍。零件互相接觸而共用的邊不算。三角形繞向不一致與退化三角形只列為提醒。
+- 不封閉時照常切片，數字僅供參考，**結束碼是 5**，優先於 1、3、4。修正幾何、重新匯出並重跑，封閉後才交付。改造既有模型時，原件本來就有的破洞記入基線，由使用者決定。
+- 找不到 Bambu Studio 時零件仍是 `skipped`，但這項檢查照做。
+- 檢查沒做成時，「網格」一列寫「未檢查」，提醒會說明原因。輸入檔找不到或 STEP 轉檔失敗（例如 cad 服務沒有在執行）的零件是 `failed`，有沒有 Bambu Studio 都一樣。
 
 #### 列印要求
 
@@ -337,7 +359,7 @@ STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執
 
 其他選項：`--tolerance` 指定 STEP 轉網格的公差（有配合的零件依上游 `exports.md` 的 Mesh tolerance），`--timeout` 是每次切片的秒數上限（預設 300），`--slicer` 指定 Bambu Studio 執行檔的位置，`--json` 輸出完整報告。
 
-輸出資料夾內有 `slice-report.json`（隨版保存）、`<零件>_slice-check.gcode.3mf`（只供檢查）、`presets/`（這次用的完整設定檔）、轉出的網格，以及 `runs/<零件>/` 下每次切片的原始輸出。切片檔沒有經過使用者在畫面上確認擺盤與支撐，要列印時仍在 Bambu Studio 開啟模型、確認後另存專案。
+輸出資料夾內有 `slice-report.json`（隨版保存）、`<零件>_slice-check.gcode.3mf`（只供檢查）、`presets/`（這次用的完整設定檔）、轉出的網格、`mesh-check/`（只供封閉檢查的細網格），以及 `runs/<零件>/` 下每次切片的原始輸出。切片檔沒有經過使用者在畫面上確認擺盤與支撐，要列印時仍在 Bambu Studio 開啟模型、確認後另存專案。
 
 查詢與更新工作室記的切片設定，在工作室根目錄執行：
 
@@ -365,14 +387,16 @@ python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-
 python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-clip_r001.step --output work/r001/orientations --count 6
 ```
 
-- 候選來自 `cad step dfm --candidates`，它依幾何估算把可能的擺法排名。工具一定包含目前的擺法，再依名次補到 `--count` 種（預設 4）。放不進成型範圍的，以及和已選的擺法只是鏡像關係的會略過。需要 cad 服務在執行中。
+- 候選來自 `cad step dfm --candidates`，它依幾何估算把可能的擺法排名。工具一定包含目前的擺法，再依名次補到 `--count` 種（預設 4）。放不進成型範圍的，以及和已選的擺法只是鏡像關係的會略過。取候選時帶入工作室的噴嘴、成型範圍與這次切片會用的層高。需要 cad 服務在執行中。
 - 每種擺法都實際切片，設定、材料與列印要求的判定和[背景切片](#背景切片)相同。表格裡的支撐、用料與時間是切片的數字；「幾何名次」是 cad 的估算，兩者可能不一致，以切片為準。
 - 排序：不符列印要求的排最後；其餘不需要支撐的優先，再比支撐用料，再比時間。
 - 建議：最好的擺法不是目前的那一種時，只有在可以免除支撐、時間少 10% 以上，或目前的擺法不符列印要求時才建議換。差距更小就建議維持，因為換擺法要改模型並重新量測。
 - 強度（層紋方向）和外觀（哪一面朝上、支撐痕跡）工具量不到，由建模者另外說明，最後由使用者選。
 - 選定不同的擺法後，在模型腳本以表格裡的 `bd.Rot(...)` 轉向並重新匯出，再照一般流程量測與切片。
-- 結束碼：完成比較是 0；取不到候選、轉檔失敗或每一種都切片失敗是 1；找不到 Bambu Studio 或無法決定切片設定是 3，這時只列出 cad 的幾何排名。
-- 輸出資料夾內有 `orientation-report.json`（該版有做比較時隨版保存）、`meshes/`（各擺法的網格）與 `slices/`（切片的輸出）。
+- 零件的網格在轉向前檢查一次是否封閉，方式和[背景切片](#網格是否封閉)相同。不封閉時照常比較，表格前會說明破邊的數量與位置，結束碼是 5：先修正幾何再比。
+- 個別擺法切片失敗時不參與排序，表格下方列出原因。切片器異常結束會自動重試一次；它自己回報的錯誤碼（例如 -100）是那份網格在那個擺法下切不出來，重跑也一樣。
+- 結束碼：完成比較是 0；取不到候選、轉檔失敗、每一種都切片失敗，或輸出資料夾裡上一次的檔案被占用而清不掉是 1；找不到 Bambu Studio 或無法決定切片設定是 3，這時只列出 cad 的幾何排名；網格不封閉是 5，優先於其他結束碼。
+- 輸出資料夾內有 `orientation-report.json`（該版有做比較時隨版保存）、`meshes/`（各擺法的網格）、`mesh-check/`（只供封閉檢查的細網格）與 `slices/`（切片的輸出）。
 
 候選只有 cad 列出的那些，任意角度的斜放不會被比較。同樣不需要支撐的兩種擺法，表面品質可能不同，仍以試印為準。
 
@@ -624,7 +648,7 @@ Not measured on a mesh: hole diameters, gaps and wall thickness (see cad stl dfm
 | `tools/measure_mesh.py` | 外尺寸、體積、三角形數、殼數、是否封閉。只用 Python 標準函式庫，不需要 cad 服務。網格不封閉時不計算體積 |
 | `cad stl dfm` | 可印性。最後一行列出取樣得到的最小壁厚，並說明網格無法判定的項目；保存輸出作為基線 |
 
-- 下載的零件常由好幾塊互相接觸的網格組成，輸出會寫成 `5 shells, watertight, 14 edges shared by more than two triangles (bodies that touch)`。這不是破洞，切片器能處理，體積照算。`NOT watertight (N open edges)` 才是破洞，這時不計算體積。
+- 下載的零件常由好幾塊互相接觸的網格組成，輸出會寫成 `5 shells, watertight, 14 edges shared by more than two triangles (bodies that touch)`。這不是破洞，切片器能處理，體積照算。`NOT watertight (N open edges)` 才是破洞，這時不計算體積，並多一行 `Open edges lie within min (...) max (...)` 指出破邊所在的範圍。
 - 原件本身可能就有破洞，`cad stl dfm` 也可能對原件回報錯誤。把這些記入基線並告訴使用者，交付時和這次修改造成的差異分開列。
 - STL 不帶單位。尺寸明顯不合理時，用 `--units in`、`--units cm` 或 `--units m` 宣告檔案的單位，輸出一律換算成 mm。
 - 網格量不到孔徑、槽寬和壁厚。這些尺寸要在切片器或試印確認，並寫入 `release.md` 的待確認。
