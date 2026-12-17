@@ -45,7 +45,7 @@ Would you use this workshop in English? Say so in [GitHub Discussions](https://g
 </tr>
 <tr>
 <td>Describe the part in Chinese. A full specification is not needed.</td>
-<td>The AI asks a few rounds of questions that change the design, models it after you confirm, and links a preview you can rotate.</td>
+<td>The AI asks a few rounds of questions that change the design, models it after you confirm, and links a preview you can rotate. The link opens only on the computer running the AI tool; when you are elsewhere or it does not open, the AI sends preview images instead.</td>
 <td>Measurements are read back from the exported STEP file and saved in a release folder with the previews and notes.</td>
 </tr>
 </table>

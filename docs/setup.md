@@ -141,7 +141,7 @@ STEP OK: 30.000 x 20.000 x 4.000 mm, through bore 6.000 mm, 1 solid
 
 ## 5. 記住常用印表機
 
-先執行 `python tools/printers.py list`。已經登記的設備直接沿用。第一次只問「你平常用哪台印表機？也可以先跳過。」使用者說「拓竹 A1」就帶入原廠成型尺寸，噴嘴標成「原廠預設」，接著談作品。材料與實裝噴嘴等使用者提到，或確實影響作品時再補。跳過設備設定也能建模。
+先執行 `python tools/printers.py list`。已經登記的設備直接沿用。第一次只問「你平常用哪台印表機？也可以先跳過。」使用者說「拓竹 A1」就帶入原廠成型尺寸，噴嘴標成「原廠預設」，接著談作品。材料與實裝噴嘴等使用者提到，或確實影響作品時再補；最晚在該模型第一次執行可印性檢查前問（見[回讀量測與有效設定](#回讀量測與有效設定)）。跳過設備設定也能建模。
 
 以下為獨立操作範例，在工作室根目錄執行。名稱依使用者回答填寫。
 
@@ -154,6 +154,7 @@ python tools/printers.py default 小台
 python tools/printers.py use desk-cable-clip 小台
 ```
 
+- `add` 在標準輸出印出登記結果的 JSON，另在標準錯誤印出摘要：機型、成型尺寸與噴嘴（`[factory]` 為原廠值，`[confirmed]` 為已確認的值）、材料，以及還沒確認的項目要用哪個 `edit` 命令補上。材料顯示 `to be confirmed` 時，之後的 DFM 命令不會帶 `--material`。
 - 第一台會成為預設機。可省略 `--name`，也可以替兩台同型機取不同名字。「以後用小台」改 `default`，新模型建立時會記住它。「這件用小台」用 `use`，只換指定模型，同時清掉先前指定的機型、噴嘴與機器範圍，保留材料與層高。「這件用 PETG」只改該模型的 `print_overrides.filament`。
 - 用 `catalog "Ender"` 可列出候選，再確認完整型號。表外機先查原廠，可用 `add "完整機型" --custom --source "https://..." --factory-volume X Y Z --factory-nozzle 0.4` 保存原廠資料。缺資料的選項可省略。只知道床面長寬時可填 `--factory-volume 250 220 "?"`，之後檢查只會把高度標成未知。
 - 實際範圍與原廠不同，說明兩組數字。使用者確認改裝或實測後，用 `edit 家用 --volume X Y Z --confirm-volume` 記住。H2D 用 `print_settings.py <id> --mode single` 或 `--mode dual` 指定本次模式，固定模式可用 `printers.py edit <名稱> --mode dual`。
@@ -235,7 +236,7 @@ built src/clip.py::clip cold in 4.55s: bodies 1 run; 6 misses, 0 hits; ...
 ```
 
 - `id:` 是文件 ID，之後的命令都用它。ID 由腳本路徑和函式名稱決定，重跑時不變；換了腳本位置或函式名稱才會變。
-- `view:` 是即時預覽網址，交給使用者在瀏覽器開啟。之後每次重跑，已開啟的頁面會自動更新。
+- `view:` 是即時預覽網址，交給使用者在瀏覽器開啟。之後每次重跑，已開啟的頁面會自動更新。網址指向本機（`127.0.0.1`），只有執行 cad 服務的那台電腦打得開；使用者在別台電腦或手機上時，改附 `cad model snapshot` 的預覽圖。網址帶 token，不貼到公開的地方。
 - 先核對 `parts` 和 `bounds` 是否符合設計。
 - **沒有 `id:` 行就是沒有建出任何模型**，即使命令沒有報錯；檢查腳本最後是否呼叫了 `@model` 函式。
 
@@ -257,7 +258,7 @@ macOS 與 Linux 的終端機（zsh、bash）把第一行寫成 `id="71997b58-e5d
 | --- | --- |
 | `cad model inspect` | 零件名稱、外尺寸、體積 |
 | `cad model export` | 依副檔名寫出檔案（`.step`、`.stl`、`.3mf` 等），可一次寫多個 |
-| `cad model snapshot` | 存一張預覽圖 |
+| `cad model snapshot` | 存一張預覽圖。`--camera` 指定視角（`iso`、`front`、`back`、`left`、`right`、`top`、`bottom`），要多個角度時各存一張 |
 | `cad model dfm ... --process printing --technology fdm` | FDM 可印性檢查。最後一行 `OK` 為通過、`FAILED` 為有錯誤；`info:` 和警告逐項看過。已知設備時加 `--build-volume 256x256x256`、`--layer-height 0.2`、`--nozzle 0.4` |
 
 ### 回讀量測與有效設定
@@ -273,6 +274,8 @@ python ../../tools/print_settings.py desk-cable-clip
 | `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令。沒有明確設定層高時，帶入這次切片會用的層高 |
 
 DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依序取：模型 `model.json` 的 `slicer_overrides.layer_height`、設定的 `layer_height_mm`（模型、具名設備、共用設定）、這次採用的 Bambu Studio 專案檔、[切片設定](#背景切片)的列印設定檔（工作室紀錄、Bambu Studio 目前選擇、原廠預設）。後兩種會在 `layer_height_mm` 那一列標明來源，例如 `[列印設定檔 0.20mm Standard @BBL A1（工作室紀錄）]`；這只影響檢查，不會寫入任何設定，JSON 的 `effective.layer_height_mm` 仍只代表明確設定的值，推得的值在 `check_layer_height`。有多個專案檔還沒選定、找不到 Bambu Studio 的設定資料夾，或用 `--device` 臨時換機時，層高維持 `to be confirmed` 並說明原因。
+
+有欄位待確認時，DFM 命令下方的 `Left off, to be confirmed:` 列出沒有帶入的參數。缺的是材料（包含耗材名稱對應不到 cad 材料）或層高時，再多一行 `Incomplete check:`：少了 `--material` 或 `--layer-height`，DFM 不會做與它相關的判定，結果仍可能是 `OK`，不能當成完整的可印性結果。該模型第一次執行 DFM 前看到這一行，先問使用者材料或層高並附建議值（耗材已設定、只是對應不到 cad 材料時不必問）；使用者決定先不定時，在 `release.md` 的「可印性檢查」寫明這次未含的判定。
 
 設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。[標示作廢的版本](#作廢已交付的版本)會被跳過，並在輸出與 JSON 的 `warnings` 說明跳過了哪一版、改用哪一版；用 `--printer` 明確指定作廢版本的專案時照用，同樣附上提醒。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
 

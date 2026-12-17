@@ -294,6 +294,43 @@ class PrintSettingsTest(unittest.TestCase):
         self.assertIn("--layer-height（找不到 Bambu Studio 的設定資料夾", line)
         self.assertIn("layer_height_mm  to be confirmed", out)
 
+    def test_incomplete_check_line_names_the_flags_left_off(self):
+        self.model({})
+        _, out, _ = self.run_cli("part")
+        lines = out.splitlines()
+        note = next(line for line in lines if line.startswith("Incomplete check:"))
+        self.assertIn("without --material and --layer-height", note)
+        self.assertIn("release.md", note)
+        # Directly under the commands and the "Left off" line.
+        command = max(i for i, line in enumerate(lines) if line.startswith("  cad model dfm"))
+        self.assertEqual(lines[command + 1][:8], "Left off")
+        self.assertEqual(lines[command + 2], note)
+
+        # Layer height from the preset: only the material is left.
+        _, out, _ = self.run_cli("part", dirs=self.studio())
+        note = next(line for line in out.splitlines() if line.startswith("Incomplete check:"))
+        self.assertIn("without --material,", note)
+        self.assertNotIn("--layer-height", note)
+
+    def test_incomplete_check_line_for_an_unmapped_filament_and_none_when_complete(self):
+        self.local(nozzle_mm=0.4, filament=["ASA"], build_volume_mm=[256, 256, 256], layer_height_mm=0.2)
+        self.model({})
+        _, out, _ = self.run_cli("part")
+        self.assertIn("Incomplete check: without --material,", out)
+        self.assertNotIn("Ask the user", out)
+        self.local(nozzle_mm=0.4, filament=["PLA"], build_volume_mm=[256, 256, 256], layer_height_mm=0.2)
+        code, out, _ = self.run_cli("part")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Incomplete check", out)
+
+    def test_incomplete_check_line_waits_for_the_project_choice(self):
+        model = self.model({})
+        for name in ("a.3mf", "b.3mf"):
+            self.write(model.parent / "releases/r001/bambu" / name, "x")
+        _, out, _ = self.run_cli("part")
+        self.assertNotIn("cad model dfm", out)
+        self.assertNotIn("Incomplete check", out)
+
     def test_snapshot_and_compare_check_layer_height(self):
         model = self.model({})
         (model.parent / "work").mkdir()

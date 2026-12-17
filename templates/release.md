@@ -79,8 +79,11 @@
 
 `cad model dfm <文件 ID> --process printing --technology fdm`（改寫成實際執行的完整命令與參數；留下的警告與 `NOT CHECKED` 項目逐項列出）
 
+材料或層高待確認、命令沒有帶 `--material` 或 `--layer-height` 時（`print_settings.py` 印出 `Incomplete check:`），在「未含的判定」寫明缺哪一項與使用者的決定；都有帶入時寫「無」。
+
 | 項目 | 結果 |
 | --- | --- |
+| 未含的判定 | 無／未帶 `--material`、`--layer-height`：這次 DFM 不含與它相關的判定 |
 | | |
 
 ## 切片回讀

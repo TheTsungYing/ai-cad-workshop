@@ -229,6 +229,47 @@ def register(args, book, local, profiles):
     return name, profile
 
 
+def added_summary(result, spec):
+    """Lines for a person about the printer `add` just saved: what is known, what is not, what next."""
+    name = result["name"]
+    defaults = result.get("print_defaults", {})
+    mode = result.get("mode")
+
+    def axes(volume):
+        return " x ".join("?" if v is None else f"{v:g}" for v in volume) + " mm"
+
+    volume = result.get("mode_volumes_mm", {}).get(mode) or defaults.get("build_volume_mm")
+    if volume:
+        size = axes(volume) + "  [confirmed]"
+    elif spec.get("volumes_by_mode_mm") and not mode:
+        size = ("depends on the nozzle mode: " +
+                ", ".join(f"{key} {axes(value)}" for key, value in spec["volumes_by_mode_mm"].items()))
+    else:
+        factory = factory_values(spec, mode)["build_volume_mm"]
+        size = axes(factory) + "  [factory]" if factory else "to be confirmed"
+    if defaults.get("nozzle_mm") is not None:
+        nozzle = f"{defaults['nozzle_mm']:g} mm  [confirmed]"
+    elif spec.get("factory_nozzle_mm") is not None:
+        nozzle = f"{spec['factory_nozzle_mm']:g} mm  [factory default, installed nozzle not confirmed]"
+    else:
+        nozzle = "to be confirmed"
+    filament = defaults.get("filament")
+    filament = [filament] if isinstance(filament, str) else filament
+    lines = [f"Saved printer {name!r}: {spec['name']}"
+             + (" (default printer)" if result.get("default_printer") == name else ""),
+             f"  build volume  {size}",
+             f"  nozzle        {nozzle}",
+             f"  filament      {', '.join(filament) if filament else 'to be confirmed'}"]
+    missing = [flag for flag, known in (("--nozzle <mm>", defaults.get("nozzle_mm") is not None),
+                                        ("--filament <name>", bool(filament))) if not known]
+    if missing:
+        lines.append(f"Next: python tools/printers.py edit \"{name}\" {' '.join(missing)}")
+    if not filament:
+        lines.append("Until a filament is set, the dfm commands from print_settings.py run without "
+                     "--material: ask the user before the first printability check.")
+    return lines
+
+
 def run(args, root):
     config = root / "config"
     book = catalog(config)
@@ -308,8 +349,13 @@ def main(argv=None, root=ROOT):
     except (OSError, SettingsError) as error:
         parser.exit(1, f"printers: {error}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.command == "add":
+        # On stderr: stdout stays one JSON object for callers that parse it.
+        spec = specifications(catalog(root / "config"), result)
+        print("\n".join(added_summary(result, spec)), file=sys.stderr)
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

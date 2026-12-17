@@ -95,6 +95,45 @@ class PrinterWorkflowTest(unittest.TestCase):
         self.assertEqual(self.settings("box")["effective"]["filament"], ["PLA"])
         self.assertEqual(self.settings("lid")["effective"]["filament"], ["PETG"])
 
+    def run_printers(self, *args):
+        cmd = [sys.executable, str(self.root / "tools" / "printers.py"), *map(str, args)]
+        process = subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8",
+                                 env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=30)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        return process.stdout, process.stderr
+
+    def test_add_keeps_json_on_stdout_and_summarises_on_stderr(self):
+        out, err = self.run_printers("add", "拓竹 A1", "--name", "家用")
+        data = json.loads(out)
+        self.assertEqual((data["name"], data["default_printer"]), ("家用", "家用"))
+        self.assertIn("Saved printer '家用': Bambu Lab A1 (default printer)", err)
+        self.assertIn("build volume  256 x 256 x 256 mm  [factory]", err)
+        self.assertIn("0.4 mm  [factory default, installed nozzle not confirmed]", err)
+        self.assertIn("filament      to be confirmed", err)
+        self.assertIn('Next: python tools/printers.py edit "家用" --nozzle <mm> --filament <name>', err)
+        self.assertIn("without --material", err)
+
+        out, err = self.run_printers("add", "A1 mini", "--name", "小台", "--nozzle", 0.6, "--filament", "PETG")
+        json.loads(out)
+        self.assertIn("Saved printer '小台':", err)
+        self.assertNotIn("(default printer)", err)
+        self.assertIn("0.6 mm  [confirmed]", err)
+        self.assertIn("filament      PETG", err)
+        self.assertNotIn("Next:", err)
+        self.assertNotIn("--material", err)
+
+        out, err = self.run_printers("add", "H2D", "--name", "dual")
+        json.loads(out)
+        self.assertIn("depends on the nozzle mode: single 325 x 320 x 325 mm, dual 300 x 320 x 325 mm", err)
+        out, err = self.run_printers("add", "Partial", "--name", "bed", "--custom", "--source",
+                                     "https://example.org/manual", "--factory-volume", 110, 120, "?")
+        json.loads(out)
+        self.assertIn("build volume  110 x 120 x ? mm  [factory]", err)
+        self.assertIn("nozzle        to be confirmed", err)
+        # Only `add` explains itself.
+        self.assertEqual(self.run_printers("edit", "家用", "--nozzle", 0.4)[1], "")
+        self.assertEqual(self.run_printers("list")[1], "")
+
     def test_original_volume_conflict_then_confirm(self):
         err = self.cli("printers", "add", "A1", "--volume", 300, 300, 300, success=False)
         self.assertIn("256", err)

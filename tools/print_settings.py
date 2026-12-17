@@ -351,6 +351,31 @@ def shell_argument(arg):
     return "'" + re.sub("['‘’‚‛]", lambda match: match[0] * 2, arg) + "'"
 
 
+def incomplete_note(result, check):
+    """The line under the dfm commands that says what a run of them does not judge.
+
+    A run without --material or --layer-height still ends in OK. Nozzle and build volume are
+    left out here: the size checks report those.
+    """
+    if len(result["printer_projects"]) > 1:
+        return []
+    flags = []
+    unset = "filament" in result["unresolved"]
+    if unset or result["unmapped_filaments"]:
+        flags.append("--material")
+    if check.get("mm") is None:
+        flags.append("--layer-height")
+        unset = True
+    if not flags:
+        return []
+    # A filament cad has no material for is known already: there is nothing to ask.
+    action = ("Ask the user for the value first, or state the omission in release.md." if unset
+              else "State the omission in release.md.")
+    return [f"Incomplete check: without {' and '.join(flags)}, dfm judges nothing that depends on "
+            f"{'them' if len(flags) > 1 else 'it'}, and its OK is not a full printability result. "
+            + action]
+
+
 def format_text(result):
     lines = []
     if result["model"]:
@@ -393,6 +418,7 @@ def format_text(result):
     missing = [flags[key] for key in result["unresolved"] if key in flags]
     if missing:
         lines.append(f"Left off, to be confirmed: {', '.join(missing)}")
+    lines.extend(incomplete_note(result, check))
     for name in result["unmapped_filaments"]:
         lines.append(f"Filament {name!r} has no matching cad material: its command runs without "
                      f"--material (cad accepts: {', '.join(sorted(CAD_PLASTICS))})")
