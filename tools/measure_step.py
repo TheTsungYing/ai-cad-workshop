@@ -27,6 +27,8 @@ TOL = 1e-4          # mm, for matching axes, radii and planes
 ANG_TOL = 1e-3      # rad
 TANGENT_DOT = 0.9998
 HALF_TURN_MARGIN = 0.005  # a channel must wrap more than 181.8 deg; an exact half turn is an arc
+# The wall check sees only flat parallel faces, so its smallest value is not the part's minimum wall.
+WALL_SCOPE_NOTE = "curved and sloped walls not measured; for minimum wall see cad model dfm"
 NOT_MEASURED = [
     "walls that involve curved, sloped or draft faces (wall thickness is between parallel planes only)",
     "gaps where any material lies between the facing planes (such pairs are skipped, not guessed)",
@@ -345,7 +347,8 @@ def measure(path):
         "assembly_bores": passages,
         "fillets": fillets,
         "gaps": gaps,
-        "walls": {"scope": "between opposite parallel planes with solid material all the way across",
+        "walls": {"scope": "between opposite parallel planes with solid material all the way across; "
+                           "min_thickness is not the part's minimum wall: " + WALL_SCOPE_NOTE,
                   "min_thickness": walls[0]["thickness"] if walls else None, "items": walls},
         "other_faces": dict(sorted(other.items())),
         "not_measured": NOT_MEASURED,
@@ -403,10 +406,10 @@ def human(data):
     walls = data["walls"]
     if walls["items"]:
         thinnest = [w for w in walls["items"] if w["thickness"] == walls["min_thickness"]]
-        lines.append("Min wall between parallel planes: {:.3f} across {} at {} (curved and sloped walls not measured)"
-                     .format(walls["min_thickness"], thinnest[0]["axis"], positions(thinnest, 3)))
+        lines.append("Thinnest material between flat parallel faces: {:.3f} across {} at {} ({})"
+                     .format(walls["min_thickness"], thinnest[0]["axis"], positions(thinnest, 3), WALL_SCOPE_NOTE))
     else:
-        lines.append("Walls between parallel planes: none found (curved and sloped walls not measured)")
+        lines.append(f"Thinnest material between flat parallel faces: none found ({WALL_SCOPE_NOTE})")
     if data["other_faces"]:
         lines.append("Other faces, counted only: " + ", ".join(f"{n} {k.lower()}" for k, n in data["other_faces"].items()))
     return "\n".join(lines)

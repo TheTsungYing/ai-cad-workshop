@@ -151,6 +151,11 @@ class CompareTest(unittest.TestCase):
         result = self.compare()
         self.assertEqual(result["summary"]["min_wall_thickness"], {"baseline": 6.0, "current": 1.2, "changed": True})
         self.assert_group(result["walls"], unchanged=1, added=1)
+        # The text must not read as the part's minimum wall: it covers flat parallel faces only.
+        text = compare_measurements.human(result)
+        self.assertIn("Thinnest material between flat parallel faces (curved and sloped walls not measured; "
+                      "for minimum wall see cad model dfm): 6.000 -> 1.200", text)
+        self.assertNotIn("Min wall", text)
 
     def test_fillet_and_other_face_counts(self):
         self.after["fillets"] = [{"radius": 2.0, "concave": False, "sweep_deg": 90.0, "count": 2},
@@ -224,7 +229,7 @@ class MeshReportTest(unittest.TestCase):
         self.assertIn("baseline: plate.stl (mesh)", text)
         self.assertIn("current:  plate.step\n", text)
         self.assertNotIn("Cylindrical features", text)
-        self.assertNotIn("Min wall", text)
+        self.assertNotIn("Thinnest material", text)
 
     def test_step_reports_still_compare_features(self):
         result = compare_measurements.compare(report(), report())

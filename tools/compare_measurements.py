@@ -31,6 +31,7 @@ NOT_COMPARED = [
     "what measure_step does not measure, listed under not_measured in its JSON (curved or sloped walls, threads, text)",
 ]
 MESH_NOTE = "a mesh's size and volume carry its triangles' chord error, so a mesh and a STEP of one shape differ slightly"
+WALL_SCOPE_NOTE = "curved and sloped walls not measured; for minimum wall see cad model dfm"
 WALL_NOTE = "a wall listed as removed may only have been cut through: measure_step counts a wall while it is solid all the way across"
 
 
@@ -292,7 +293,7 @@ def human(result):
         lines.append("Not compared:")
         lines += [f"  {text}" for text in result["not_compared"]]
         return "\n".join(lines)
-    row("Min wall between parallel planes", summary["min_wall_thickness"],
+    row(f"Thinnest material between flat parallel faces ({WALL_SCOPE_NOTE})", summary["min_wall_thickness"],
         lambda v: "none found" if v is None else f"{v:.3f}")
     lines += feature_lines("Cylindrical features", result["cylinders"], cylinder_text, several)
     if several:

@@ -780,7 +780,7 @@ python ../../tools/compare_measurements.py work/baseline/measurements.json work/
 Solids: 1 (unchanged)
 Size: 60.000 x 22.000 x 12.000 mm (unchanged)
 Volume: 12994.839 mm3 -> 12885.889 mm3 (-108.950)
-Min wall between parallel planes: 10.000 (unchanged)
+Thinnest material between flat parallel faces (curved and sloped walls not measured; for minimum wall see cad model dfm): 10.000 (unchanged)
 Cylindrical features: 3 unchanged, 0 changed, 0 removed, 1 added
   added    hole ⌀3.400 along Z, length 12.000, 360 deg at (9.000, 0.000, 6.000)
 Gaps: 3 unchanged, 0 changed, 0 removed, 0 added

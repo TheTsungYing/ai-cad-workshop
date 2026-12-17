@@ -168,6 +168,10 @@ class MeasureStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("3 x channel ⌀5.400 along Y", result.stdout)
         self.assertIn("3 x 4.000 across X", result.stdout)
+        # The wall line covers flat parallel faces only and must not read as the part's minimum wall.
+        self.assertIn("Thinnest material between flat parallel faces: ", result.stdout)
+        self.assertIn("(curved and sloped walls not measured; for minimum wall see cad model dfm)", result.stdout)
+        self.assertNotIn("Min wall", result.stdout)
 
     def test_delivery_readback_is_consumed_by_print_settings(self):
         report = self.folder / "clip-readback.json"
