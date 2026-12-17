@@ -158,6 +158,8 @@ class CadUpdateTest(unittest.TestCase):
         def run(argv, **kwargs):
             if argv[1:] == ["--version"]:
                 return subprocess.CompletedProcess(argv, 0, stdout="cad 0.11.22\n", stderr="")
+            if argv[1:] == ["update", "auto", "status"]:
+                return subprocess.CompletedProcess(argv, 0, stdout="update auto: on\n", stderr="")
             return subprocess.CompletedProcess(argv, 1, stdout=json.dumps(DOCTOR), stderr="")
         out = io.StringIO()
         with patch.object(check_setup.subprocess, "run", run), patch.object(check_setup.shutil, "which",
@@ -167,7 +169,157 @@ class CadUpdateTest(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("cad 0.11.22\n", text)
         self.assertIn("Update available: cad 0.11.25 (installed 0.11.22).\n", text)
+        self.assertIn("cad auto-update: on\n" + check_setup.AUTO_UPDATE_ON + "\n", text)
         self.assertNotIn("Setup incomplete", text)
+
+
+def completed(stdout="", returncode=0):
+    return lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+
+
+class AutoUpdateTest(unittest.TestCase):
+    def state(self, run):
+        with patch.object(check_setup.subprocess, "run", run):
+            return check_setup.auto_update_state("cad-exe")
+
+    def test_reads_on_and_off(self):
+        # `cad update auto status` of cad 0.11.30 prints "update auto: on"; off is the same line.
+        self.assertEqual(self.state(completed("update auto: on\n")), "on")
+        self.assertEqual(self.state(completed("update auto: off\r\n")), "off")
+
+    def test_unreadable_answers_are_unknown(self):
+        def raises(error):
+            def run(argv, **kwargs):
+                raise error
+            return run
+        for run in (completed("usage: cad update [-h]\ncad update: error: invalid choice: 'auto'", 2),
+                    completed("update auto: on", 1), completed(""), completed("auto-update is enabled"),
+                    raises(subprocess.TimeoutExpired(["cad"], 60)), raises(OSError("cannot run cad"))):
+            with self.subTest(run=run):
+                self.assertIsNone(self.state(run))
+
+    def test_only_reads_the_status(self):
+        seen = []
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="update auto: off\n", stderr="")
+        self.state(run)
+        self.assertEqual(seen, [["cad-exe", "update", "auto", "status"]])
+
+    def report(self, stdout, returncode=0):
+        out = io.StringIO()
+        with patch.object(check_setup.subprocess, "run", completed(stdout, returncode)), \
+                contextlib.redirect_stdout(out):
+            state = check_setup.report_auto_update("cad-exe")
+        return state, out.getvalue().splitlines()
+
+    def test_report(self):
+        self.assertEqual(self.report("update auto: on\n"),
+                         ("on", ["cad auto-update: on", check_setup.AUTO_UPDATE_ON]))
+        self.assertEqual(self.report("update auto: off\n"), ("off", ["cad auto-update: off"]))
+        self.assertEqual(self.report("", 2),
+                         (None, ["cad auto-update: unknown (`cad update auto status` gave no readable answer)."]))
+
+
+class SmokeAutoUpdateTest(unittest.TestCase):
+    """The smoke test's notes on auto-update, with cad, the server and the fixture all stood in for."""
+
+    def smoke(self, auto_update, versions, running=False):
+        calls, versions = [], list(versions)
+        def run(argv, **kwargs):
+            calls.append(argv[1:])
+            if argv[1:] == ["--version"]:
+                return subprocess.CompletedProcess(argv, 0, stdout=f"cad {versions.pop(0)}\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        out = io.StringIO()
+        with patch.object(check_setup.subprocess, "run", run), \
+                patch.object(check_setup, "server_running", lambda cad: running), \
+                patch.object(check_setup, "run_step_check", lambda command, output: None), \
+                contextlib.redirect_stdout(out):
+            check_setup.smoke_test("cad-exe", auto_update, "0.11.24")
+        return out.getvalue().splitlines(), calls
+
+    def test_warns_before_start_and_reports_a_changed_version(self):
+        lines, calls = self.smoke("on", ["0.11.30"])
+        self.assertEqual(lines[0], "Note: cad auto-update is on, so starting the cad server may update cad first.")
+        self.assertEqual(lines[1], "Starting the cad server for the smoke test")
+        self.assertEqual(lines[-1], "cad updated itself during this check: 0.11.24 -> 0.11.30. "
+                                    "The workshop did not run the update; see `cad update auto` to change this.")
+        self.assertEqual(calls, [["server", "start"], ["server", "stop"], ["--version"]])
+
+    def test_unknown_state_also_warns(self):
+        lines, _ = self.smoke(None, ["0.11.24"])
+        self.assertEqual(lines[0], "Note: cad auto-update is unknown; starting the cad server may update cad first.")
+
+    def test_quiet_when_off_running_or_unchanged(self):
+        lines, _ = self.smoke("off", ["0.11.24"])
+        self.assertEqual(lines, ["Starting the cad server for the smoke test",
+                                 "Stopping the cad server started by this check"])
+        lines, calls = self.smoke("on", ["0.11.24"], running=True)
+        self.assertEqual(lines, [])
+        self.assertEqual(calls, [["--version"]])
+
+
+class CadOffPathTest(unittest.TestCase):
+    def test_bin_folders_follow_uv_s_order(self):
+        home = Path.home()
+        # Keep what Path.home() reads, so only uv's variables change.
+        kept = {k: v for k, v in check_setup.os.environ.items()
+                if k.upper() in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")}
+        env = {**kept, "UV_TOOL_BIN_DIR": str(home / "uvbin"), "XDG_BIN_HOME": str(home / "xdgbin"),
+               "XDG_DATA_HOME": str(home / "data" / "share")}
+        with patch.dict(check_setup.os.environ, env, clear=True):
+            self.assertEqual(check_setup.uv_tool_bin_dirs(),
+                             [home / "uvbin", home / "xdgbin", home / "data" / "bin", home / ".local" / "bin"])
+        with patch.dict(check_setup.os.environ, kept, clear=True):
+            self.assertEqual(check_setup.uv_tool_bin_dirs(), [home / ".local" / "bin"])
+
+    def test_finds_an_installed_cad(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            name = "cad.exe" if check_setup.os.name == "nt" else "cad"
+            (folder / name).write_bytes(b"")
+            (folder / name).chmod(0o755)
+            with patch.object(check_setup, "uv_tool_bin_dirs", lambda: [folder / "absent", folder]):
+                found = check_setup.find_cad_off_path()
+            self.assertIsNotNone(found)
+            self.assertEqual(Path(found).parent, folder)
+            self.assertEqual(Path(found).stem.lower(), "cad")
+            with patch.object(check_setup, "uv_tool_bin_dirs", lambda: [folder / "absent"]):
+                self.assertIsNone(check_setup.find_cad_off_path())
+
+    def main_output(self, installed):
+        out = io.StringIO()
+        with patch.object(check_setup.shutil, "which", lambda name, *args, **kwargs: None), \
+                patch.object(check_setup, "find_cad_off_path", lambda: installed), \
+                patch.object(sys, "argv", ["check_setup.py"]), contextlib.redirect_stdout(out):
+            status = check_setup.main()
+        return status, out.getvalue()
+
+    def test_installed_but_not_on_path_is_told_apart(self):
+        executable = str(Path.home() / ".local" / "bin" / "cad")
+        status, text = self.main_output(executable)
+        self.assertEqual(status, 1)
+        self.assertIn(f"cad is installed at {executable} but its folder is not on PATH; "
+                      "it is not missing, do not reinstall.\n", text)
+        self.assertIn("uv tool update-shell", text)
+        self.assertIn("Setup incomplete, missing: cad on PATH\n", text)
+        self.assertNotIn("Missing cad", text)
+
+    def test_fix_depends_on_the_platform(self):
+        executable = "/home/u/.local/bin/cad"
+        lines = check_setup.off_path_lines(executable, windows=False)
+        self.assertIn('export PATH="/home/u/.local/bin:$PATH"', lines[1])
+        lines = check_setup.off_path_lines(r"C:\Users\u\.local\bin\cad.exe", windows=True)
+        self.assertTrue(lines[1].startswith("Fix: open a new terminal"))
+        self.assertNotIn("export", lines[1])
+
+    def test_not_installed(self):
+        status, text = self.main_output(None)
+        self.assertEqual(status, 1)
+        self.assertIn("Missing cad: not on PATH and not in uv's tool folders. "
+                      "See docs/setup.md for text-to-cad installation.\n", text)
+        self.assertIn("Setup incomplete, missing: cad\n", text)
 
 
 if __name__ == "__main__":

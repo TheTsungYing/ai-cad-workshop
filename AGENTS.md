@@ -4,7 +4,7 @@
 
 本規則與上游 text-to-cad 各技能（`cad`、`fea` 等）不同處，以本規則為準：
 
-- 安裝與更新：不自行執行上游各技能 Setup 段的 `uv tool install --force cad` 或 `cad update`；`cad` 缺少或版本不符時回報，取得同意後才執行。
+- 安裝與更新：不自行執行上游各技能 Setup 段的 `uv tool install --force cad` 或 `cad update`；`cad` 缺少或版本不符時回報，取得同意後才執行。cad 的自動更新開著時（`check_setup.py` 顯示 `cad auto-update: on`），它會在啟動服務時自行更新；初始化的測試前告知使用者並問要不要執行 `cad update auto off`，由使用者決定。
 - 新版與更新失敗：每次對話第一次用到 cad 之前執行 `python tools/check_setup.py`。它顯示 cad 有新版、上次自動更新失敗，或 uv 在 App 的私有資料夾留了檔案時，在回覆裡告知使用者一次：目前版本、最新版本、失敗的原因，以及 `cad doctor` 建議的處理方式。要不要更新由使用者決定，同一次對話不重複提醒。預覽器或 `cad` 命令出現更新失敗的訊息時也照這樣告知。
 - 輸出位置：使用 `work/`、`releases/rNNN/` 與 `references/vendor/`，不建立上游的 `STEP/`、`STL/`、`3MF/`、`tmp/`、`vendor/`；改寫上游範例（如 `exports.py`）時也換成這些路徑。
 - 預覽：每次建模或修改成功，都在回覆附上該次輸出的 `view:` 網址，讓使用者旋轉、選取和標註；AI 工具有自己的瀏覽器窗格時，也可在窗格開啟同一頁。使用者自己的瀏覽器、分頁、鍵盤與滑鼠由使用者操作。

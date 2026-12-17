@@ -115,7 +115,7 @@ An update replaces only the workshop's own files: rules, tools, setting defaults
   2. Copy the whole `models/` folder and `config/workshop.local.json` (present only if you recorded a printer) from the old folder to the same places in the new one. If you changed the workshop's own files (for example `AGENTS.md`), carry those changes over yourself.
   3. Open the AI tool in the new folder and check that your designs and printers are there (for example, ask the AI to run `python tools/printers.py list`). Only then deal with the old folder.
 
-After updating, `python tools/check_setup.py --smoke` confirms that modeling and STEP read-back still work. Updating the workshop does not update text-to-cad; its version check is in the [setup guide](docs/setup.md#2-檢查工具) (in Chinese). When text-to-cad has a new version, or its last automatic update failed, `check_setup.py` shows it and the AI tells you; whether to update is your decision.
+After updating, `python tools/check_setup.py --smoke` confirms that modeling and STEP read-back still work. Updating the workshop does not update text-to-cad; its version check is in the [setup guide](docs/setup.md#2-檢查工具) (in Chinese). When text-to-cad has a new version, or its last automatic update failed, `check_setup.py` shows it and the AI tells you; whether to update is your decision. Note that text-to-cad by default updates itself when its server starts, which the workshop does not block; `cad update auto off` turns that off.
 
 ## Credits and license
 

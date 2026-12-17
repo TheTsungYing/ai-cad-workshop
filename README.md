@@ -200,7 +200,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
   2. 把舊資料夾裡整個 `models/` 和 `config/workshop.local.json`（記過印表機才有）複製到新資料夾的相同位置。若你改過工作室本身的檔案（例如 `AGENTS.md`），也要自己把修改搬過去。
   3. 在新資料夾開啟 AI 工具，確認作品和印表機都在（例如請 AI 執行 `python tools/printers.py list`）之後，再處理舊資料夾。
 
-更新後可以執行 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。更新工作室不會更新 text-to-cad；它的版本檢查見[初始化說明](docs/setup.md#2-檢查工具)。text-to-cad 有新版或上次自動更新失敗時，`check_setup.py` 會顯示出來，AI 也會告訴你；要不要更新由你決定。
+更新後可以執行 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。更新工作室不會更新 text-to-cad；它的版本檢查見[初始化說明](docs/setup.md#2-檢查工具)。text-to-cad 有新版或上次自動更新失敗時，`check_setup.py` 會顯示出來，AI 也會告訴你；要不要更新由你決定。注意 text-to-cad 預設會在啟動服務時自行更新，工作室不會阻擋；要關閉時執行 `cad update auto off`。
 
 ## 來源與授權
 

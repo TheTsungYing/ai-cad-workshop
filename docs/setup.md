@@ -38,15 +38,20 @@ python tools/check_setup.py
 | `Bambu Studio (optional): ...` | 找到的 Bambu Studio 位置，或 `not found ...`。切片時使用；交付前的[背景切片](#背景切片)也靠它，沒有時略過 |
 | `cad 0.11.xx` | text-to-cad 命令列的版本 |
 | `Note: this workshop was verified with cad 0.11.23; found ...` | 版本與參考版本不同。這是提示，不是錯誤；第 4 步的測試才是判準 |
+| `cad auto-update: on` | cad 的自動更新開著（cad 的預設值），下一行說明它會怎麼更新。見 [cad 有新版或更新失敗時](#cad-有新版或更新失敗時) |
+| `Note: cad installs a newer release by itself when its server next starts. ...` | 有新版時，cad 會在下次啟動服務時自行安裝；工作室不觸發也不阻擋，`cad update auto off` 可關閉，由使用者決定 |
+| `cad auto-update: off` | 自動更新已關閉，cad 只在使用者執行 `cad update` 時更新 |
+| `cad auto-update: unknown (...)` | 讀不到自動更新的設定（例如較舊的 cad）。只是提示，不影響結束碼 |
 | `Update available: cad 0.11.25 (installed 0.11.22).` | cad 有新版。見 [cad 有新版或更新失敗時](#cad-有新版或更新失敗時) |
 | `Newest cad release unknown: ...` | cad 還沒查過最新版，或讀不到上次查到的結果。只是提示 |
 | `Last cad update attempt: ...` | cad 上次自動更新失敗或有警告，後面是它記下的原因 |
 | `cad doctor: ...` | `cad doctor` 發現 uv 在市集 App 的私有資料夾留了檔案（僅 Windows），照訊息處理 |
 | `cad doctor suggests: ...` | `cad doctor` 建議的下一步 |
-| `The workshop never updates cad by itself (AGENTS.md): ...` | 以上任何一項出現時附上：要不要更新由使用者決定 |
+| `The workshop never runs a cad update itself (AGENTS.md); ...` | 以上任何一項出現時附上：工作室不會執行更新，但 cad 在自動更新開著時會在啟動服務時自行更新；要不要更新由使用者決定 |
 | `cad doctor --json gave no report (...); update status unknown.` | 讀不到 `cad doctor` 的報告（例如較舊的 cad），更新狀態未知。只是提示 |
-| `Missing cad on PATH ...` | 沒有安裝 cad，進行第 3 步 |
-| `Setup incomplete, missing: ...` | 列出所有缺項，程式以失敗結束 |
+| `cad is installed at ... but its folder is not on PATH; ...` | cad 已安裝，只是所在資料夾不在 PATH。**不要重新安裝**，照下一行 `Fix:` 處理（見第 3 步的 [cad 已安裝但找不到](#cad-已安裝但找不到)），程式以失敗結束 |
+| `Missing cad: not on PATH and not in uv's tool folders. ...` | PATH 和 uv 的工具資料夾都找不到 cad，表示沒有安裝，進行第 3 步 |
+| `Setup incomplete, missing: ...` | 列出所有缺項，程式以失敗結束。cad 已安裝但不在 PATH 時列為 `cad on PATH` |
 
 程式會先跑完所有檢查再回報，所以一次就能看到全部缺項。與 cad 更新有關的幾行都是提示，不影響結束碼；cad 已是最新版、上次更新也沒有問題時不會出現。Blender 或 Bambu Studio 裝在自訂目錄時可能顯示找不到，請使用者確認實際位置即可，它們不影響初始化結果。下載頁：[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
 
@@ -88,15 +93,26 @@ text-to-cad 有兩個部分，要分別確認：
 
 僅 Windows：若 cad 回報 `uv left files in an app's private folder: ...`，表示之前曾在市集 App 的終端裡執行過 uv。照訊息在檔案總管刪除該資料夾（在該 App 裡刪除無效），再從一般 PowerShell 重新安裝。
 
+### cad 已安裝但找不到
+
+uv 把 cad 放在它的工具資料夾：有設定 `UV_TOOL_BIN_DIR` 時用它，否則依序是 `XDG_BIN_HOME`、`XDG_DATA_HOME` 旁的 `bin`，最後是使用者資料夾下的 `.local/bin`（Windows 是 `%USERPROFILE%\.local\bin`）。`uv tool dir --bin` 會顯示本機實際的位置。`check_setup.py` 在 PATH 找不到 cad 時會到這些資料夾找；顯示 `cad is installed at ... but its folder is not on PATH` 時，cad 已經裝好，不需要重新安裝（重裝要再下載約 750 MB）：
+
+- Windows：安裝程式已把該資料夾加入使用者 PATH，但安裝前就開著的終端看不到。關掉終端與 AI 工具再重開；仍然找不到時執行 `uv tool update-shell`，再重開一次。
+- macOS 與 Linux：在目前的終端執行輸出裡的 `export PATH="<資料夾>:$PATH"`，即可在這個視窗使用。要以後都生效，把同一行加到 `~/.zshrc`（macOS 預設的 zsh）或 `~/.bashrc`（Linux 常見的 bash），或執行 `uv tool update-shell`，再開新的終端機。
+
 ### cad 有新版或更新失敗時
 
-cad 會自己檢查新版並嘗試更新。更新失敗時，訊息通常只出現在預覽器或某一次命令的輸出，AI 不一定看得到。所以 `python tools/check_setup.py` 會讀 `cad doctor --json`，把下列情形印出來：有新版、上次更新失敗、uv 在 App 的私有資料夾留了檔案，以及 `cad doctor` 建議的處理方式。這一步不連網，也不改變任何東西；最新版本是 cad 上次查到後記下來的。
+cad 預設會自己更新：有新版時，它在下次啟動服務（`cad server start`，包括第 4 步測試替你啟動的那一次）時自行安裝。`cad update auto status` 顯示這項設定，`cad update auto off` 關閉、`cad update auto on` 開啟。關閉後 cad 只在執行 `cad update` 時更新。`check_setup.py` 只讀取這項設定（`cad auto-update: on` 或 `off`），不會更改它。
 
-AI 每次對話第一次用到 cad 之前會執行一次，有狀況就在回覆裡告知一次：目前版本、最新版本、失敗的原因與建議的處理方式。工作室不會自行更新 cad，要不要更新由使用者決定。
+更新失敗時，訊息通常只出現在預覽器或某一次命令的輸出，AI 不一定看得到。所以 `python tools/check_setup.py` 會讀 `cad doctor --json`，把下列情形印出來：有新版、上次更新失敗、uv 在 App 的私有資料夾留了檔案，以及 `cad doctor` 建議的處理方式。這一步不連網，也不改變任何東西；最新版本是 cad 上次查到後記下來的。
+
+AI 每次對話第一次用到 cad 之前會執行一次，有狀況就在回覆裡告知一次：目前版本、最新版本、失敗的原因與建議的處理方式。工作室的工具與 AI 都不會執行 `cad update`；但自動更新開著時，cad 會在啟動服務時自行更新，工作室不觸發也不阻擋。要不要更新、要不要關閉自動更新，都由使用者決定。
 
 決定更新時，由使用者在**一般的 PowerShell 或 Windows Terminal 視窗**執行 `cad update`，或重跑上面的一鍵安裝命令。`cad doctor` 回報 `uv left files in an app's private folder` 時，先照上一段刪除該資料夾。更新後重跑 `python tools/check_setup.py --smoke`，確認仍能建模並讀回 STEP。不更新也可以繼續使用目前的版本，是否可用以第 4 步的測試為準。
 
 ## 4. 測試件驗收
+
+執行前，第 2 步若顯示 `cad auto-update: on`，AI 先告訴使用者：這次測試若需要啟動 cad 服務，cad 可能在啟動時自行更新到最新版；問使用者要不要先執行 `cad update auto off` 關閉自動更新。使用者決定後再執行測試，AI 不自行更改這項設定。
 
 ```powershell
 python tools/check_setup.py --smoke
@@ -104,10 +120,11 @@ python tools/check_setup.py --smoke
 
 它先做第 2 步的檢查，再：
 
-1. 若 cad 服務沒有在執行，先執行 `cad server start`；
+1. 若 cad 服務沒有在執行，先執行 `cad server start`。自動更新開著（或讀不到設定）時，啟動前會先印一行 `Note: cad auto-update is on, so starting the cad server may update cad first.`（讀不到時為 `... is unknown; ...`）；
 2. 建一塊 30 × 20 × 4 mm、中央有 6 mm 通孔的測試板；
 3. 匯出 STEP 到系統暫存目錄，再把 STEP 讀回來量測；
-4. 刪除暫存檔；若服務是它啟動的，最後執行 `cad server stop`。
+4. 刪除暫存檔；若服務是它啟動的，最後執行 `cad server stop`；
+5. 再讀一次 cad 版本。版本和測試前不同時印出 `cad updated itself during this check: 0.11.24 -> 0.11.30. ...`，AI 把新舊版本告訴使用者。
 
 第一次執行需要連網下載 CAD 核心，可能要幾分鐘。成功時最後顯示：
 

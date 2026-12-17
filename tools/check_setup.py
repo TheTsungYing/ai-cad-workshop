@@ -1,7 +1,9 @@
 """Check workshop tools. Use --smoke to build, export and read back a test STEP.
 
 It also says when a newer cad is out or cad's last update of itself failed, as `cad doctor --json`
-reports them. Nothing is updated here: whether to update is the user's decision (AGENTS.md).
+reports them, and whether cad updates itself (`cad update auto status`). This check never runs an
+update; cad itself may install a newer release when its server starts, unless its auto-update is
+off. Whether to update, or to turn that off, is the user's decision (AGENTS.md).
 """
 
 import argparse
@@ -19,7 +21,11 @@ MIN_PYTHON = (3, 10)
 REFERENCE_CAD = "0.11.23"
 DOCTOR_TIMEOUT = 60
 NEWEST = re.compile(r"cad (\d+(?:\.\d+)+) is the newest release")
-NEVER_UPDATES = "The workshop never updates cad by itself (AGENTS.md): tell the user and let them decide."
+NEVER_UPDATES = ("The workshop never runs a cad update itself (AGENTS.md); cad may update itself when its "
+                 "server starts, unless its auto-update is off. Tell the user and let them decide.")
+AUTO_UPDATE = re.compile(r"^update auto:\s*(on|off)\s*$", re.MULTILINE)
+AUTO_UPDATE_ON = ("Note: cad installs a newer release by itself when its server next starts. The workshop "
+                  "neither triggers nor blocks this; `cad update auto off` turns it off (the user decides).")
 
 
 def find_app(command, windows_pattern, mac_path):
@@ -121,6 +127,88 @@ def report_cad_updates(cad, found):
         print(line, flush=True)
 
 
+def auto_update_state(cad):
+    """'on' or 'off' as `cad update auto status` says, or None when it gives no answer read here.
+
+    The status command only reads cad's setting. Older cad releases without it, or a changed
+    wording, give None, which is reported as unknown rather than guessed.
+    """
+    try:
+        result = subprocess.run([cad, "update", "auto", "status"], capture_output=True, encoding="utf-8",
+                                errors="replace", timeout=DOCTOR_TIMEOUT, stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    match = AUTO_UPDATE.search(result.stdout or "")
+    return match.group(1) if match else None
+
+
+def report_auto_update(cad):
+    """Say whether cad updates itself. A note, never a reason to fail; return the state read."""
+    state = auto_update_state(cad)
+    if state is None:
+        print("cad auto-update: unknown (`cad update auto status` gave no readable answer).", flush=True)
+    else:
+        print(f"cad auto-update: {state}", flush=True)
+        if state == "on":
+            print(AUTO_UPDATE_ON, flush=True)
+    return state
+
+
+def read_cad_version(cad):
+    """The version `cad --version` prints, or None when it cannot be read."""
+    try:
+        output = subprocess.run([cad, "--version"], capture_output=True, encoding="utf-8", errors="replace",
+                                timeout=DOCTOR_TIMEOUT, stdin=subprocess.DEVNULL).stdout.strip()
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return output.split()[-1] if output else None
+
+
+def uv_tool_bin_dirs():
+    """Folders uv puts tool executables in, in uv's order of precedence.
+
+    Per uv's storage reference (docs.astral.sh/uv/reference/storage): UV_TOOL_BIN_DIR when set,
+    else XDG_BIN_HOME, else XDG_DATA_HOME/../bin, else ~/.local/bin (%USERPROFILE%\\.local\\bin on
+    Windows). Every candidate is returned, since the variables may differ from the install's.
+    """
+    folders = []
+    for name in ("UV_TOOL_BIN_DIR", "XDG_BIN_HOME"):
+        if os.environ.get(name):
+            folders.append(Path(os.environ[name]))
+    if os.environ.get("XDG_DATA_HOME"):
+        folders.append(Path(os.environ["XDG_DATA_HOME"]).parent / "bin")
+    folders.append(Path.home() / ".local" / "bin")
+    return folders
+
+
+def find_cad_off_path():
+    """The path of a cad that uv installed in one of its tool folders, or None."""
+    for folder in uv_tool_bin_dirs():
+        if folder.is_dir():
+            found = shutil.which("cad", path=str(folder))
+            if found:
+                return found
+    return None
+
+
+def off_path_lines(executable, windows=None):
+    """What to say about a cad that is installed but whose folder is not on PATH."""
+    if windows is None:
+        windows = os.name == "nt"
+    folder = os.path.dirname(executable)
+    lines = [f"cad is installed at {executable} but its folder is not on PATH; it is not missing, do not reinstall."]
+    if windows:
+        lines.append("Fix: open a new terminal (the installer added the folder to the user PATH, and terminals "
+                     "opened before do not see it). If cad is still not found, run `uv tool update-shell` "
+                     "and open a new terminal.")
+    else:
+        lines.append(f'Fix: run export PATH="{folder}:$PATH" in this shell, and add that line to ~/.zshrc '
+                     "(macOS) or ~/.bashrc (Linux) to keep it; or run `uv tool update-shell` and open a new terminal.")
+    return lines
+
+
 def server_running(cad):
     result = subprocess.run([cad, "server", "status", "--json"], capture_output=True,
                             encoding="utf-8", errors="replace", timeout=60)
@@ -155,9 +243,20 @@ def run_step_check(command, output):
         raise RuntimeError("the setup STEP was exported but the fixture did not report its read-back measurements")
 
 
-def smoke_test(cad):
+def report_version_change(before, after):
+    """Say when cad's version differs after the smoke test from before it."""
+    if before and after and before != after:
+        print(f"cad updated itself during this check: {before} -> {after}. "
+              "The workshop did not run the update; see `cad update auto` to change this.", flush=True)
+
+
+def smoke_test(cad, auto_update=None, version_before=None):
     started = not server_running(cad)
     if started:
+        if auto_update == "on":
+            print("Note: cad auto-update is on, so starting the cad server may update cad first.", flush=True)
+        elif auto_update is None:
+            print("Note: cad auto-update is unknown; starting the cad server may update cad first.", flush=True)
         print("Starting the cad server for the smoke test", flush=True)
         subprocess.run([cad, "server", "start"], check=True)
     try:
@@ -169,6 +268,7 @@ def smoke_test(cad):
         if started:
             print("Stopping the cad server started by this check", flush=True)
             subprocess.run([cad, "server", "stop"], check=False)
+        report_version_change(version_before, read_cad_version(cad))
 
 
 def main():
@@ -191,16 +291,26 @@ def main():
     ):
         print(f"{name} (optional): {location or 'not found on PATH or in a standard location'}")
     cad = shutil.which("cad")
+    found = auto_update = None
     if cad:
-        report_cad_updates(cad, report_cad_version(cad))
+        found = report_cad_version(cad)
+        auto_update = report_auto_update(cad)
+        report_cad_updates(cad, found)
     else:
-        print("Missing cad on PATH. See docs/setup.md for text-to-cad installation.")
-        missing.append("cad")
+        installed = find_cad_off_path()
+        if installed:
+            for line in off_path_lines(installed):
+                print(line)
+            missing.append("cad on PATH")
+        else:
+            print("Missing cad: not on PATH and not in uv's tool folders. "
+                  "See docs/setup.md for text-to-cad installation.")
+            missing.append("cad")
     if missing:
         print("Setup incomplete, missing: " + ", ".join(missing))
         return 1
     if args.smoke:
-        smoke_test(cad)
+        smoke_test(cad, auto_update, found)
     return 0
 
 
