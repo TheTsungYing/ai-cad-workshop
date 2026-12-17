@@ -31,9 +31,11 @@ class PrinterWorkflowTest(unittest.TestCase):
 
     def cli(self, tool, *args, success=True):
         cmd = [sys.executable, str(self.root / "tools" / (tool + ".py")), *map(str, args)]
-        # Point Bambu Studio's settings and install lookups at an empty folder, not this machine's.
+        # Keep this machine's Bambu Studio out: its settings folder is pointed at an empty one, and
+        # the install is declared absent, since Windows resets ProgramFiles for each new process.
         away = str(self.root / "no-bambu-studio")
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", APPDATA=away, ProgramFiles=away, HOME=away)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", APPDATA=away, HOME=away,
+                   WORKSHOP_BAMBU_STUDIO="none")
         process = subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8",
                                  env=env, timeout=30)
         if success:

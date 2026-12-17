@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -35,6 +36,31 @@ DOCTOR = {"ok": True, "version": "0.11.22", "checks": [
     {"name": "plugin", "status": "info", "detail": "no record of the plugin being up to date on this computer"},
     {"name": "fix", "status": "warning", "detail": "cad tries again by itself; `cad update` tries now"},
 ]}
+
+
+class FindAppOverrideTest(unittest.TestCase):
+    """The variable named by `override` replaces the search for an optional app."""
+
+    def find(self, value):
+        with patch.dict(os.environ, {"WORKSHOP_TEST_APP": value}), \
+                patch.object(check_setup.shutil, "which", return_value="/on/path/app") as which:
+            found = check_setup.find_app("app", "App/app.exe", "/Applications/App.app/app",
+                                         override="WORKSHOP_TEST_APP")
+        return found, which.called
+
+    def test_none_hides_an_installed_app(self):
+        for value in ("none", "NONE", " none "):
+            self.assertEqual(self.find(value), (None, False))
+
+    def test_path_is_taken_as_the_executable(self):
+        with TemporaryDirectory() as folder:
+            executable = Path(folder) / "app.exe"
+            executable.write_text("", encoding="utf-8")
+            self.assertEqual(self.find(str(executable)), (str(executable), False))
+            self.assertEqual(self.find(str(Path(folder) / "absent.exe")), (None, False))
+
+    def test_unset_or_empty_searches_as_before(self):
+        self.assertEqual(self.find(""), ("/on/path/app", True))
 
 
 class SmokeCheckTest(unittest.TestCase):

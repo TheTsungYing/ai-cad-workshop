@@ -53,7 +53,7 @@ python tools/check_setup.py
 | `Missing cad: not on PATH and not in uv's tool folders. ...` | PATH 和 uv 的工具資料夾都找不到 cad，表示沒有安裝，進行第 3 步 |
 | `Setup incomplete, missing: ...` | 列出所有缺項，程式以失敗結束。cad 已安裝但不在 PATH 時列為 `cad on PATH` |
 
-程式會先跑完所有檢查再回報，所以一次就能看到全部缺項。與 cad 更新有關的幾行都是提示，不影響結束碼；cad 已是最新版、上次更新也沒有問題時不會出現。Blender 或 Bambu Studio 裝在自訂目錄時可能顯示找不到，請使用者確認實際位置即可，它們不影響初始化結果。下載頁：[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
+程式會先跑完所有檢查再回報，所以一次就能看到全部缺項。與 cad 更新有關的幾行都是提示，不影響結束碼；cad 已是最新版、上次更新也沒有問題時不會出現。Blender 或 Bambu Studio 裝在自訂目錄時可能顯示找不到，請使用者確認實際位置即可，它們不影響初始化結果。Bambu Studio 裝在自訂目錄時，可以把環境變數 `WORKSHOP_BAMBU_STUDIO` 設為它執行檔的完整路徑，檢查、背景切片與層高判定都會改用這個位置；設為 `none` 則一律視為沒有安裝。下載頁：[Blender](https://www.blender.org/download/) · [Bambu Studio](https://bambulab.com/en/download/studio)
 
 ## 3. 安裝 text-to-cad（缺少時）
 

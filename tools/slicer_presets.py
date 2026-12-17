@@ -54,7 +54,8 @@ def studio_dirs():
     else:
         config = home / ".config" / "BambuStudio"
     executable = check_setup.find_app("bambu-studio", "Bambu Studio/bambu-studio.exe",
-                                      "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio")
+                                      "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+                                      override=check_setup.BAMBU_STUDIO_ENV)
     install = None
     if executable:
         exe = Path(executable).resolve()

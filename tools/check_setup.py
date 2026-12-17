@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 
 
 MIN_PYTHON = (3, 10)
+BAMBU_STUDIO_ENV = "WORKSHOP_BAMBU_STUDIO"  # path of the Bambu Studio executable, or "none"
 REFERENCE_CAD = "0.11.23"
 DOCTOR_TIMEOUT = 60
 NEWEST = re.compile(r"cad (\d+(?:\.\d+)+) is the newest release")
@@ -28,7 +29,19 @@ AUTO_UPDATE_ON = ("Note: cad installs a newer release by itself when its server 
                   "neither triggers nor blocks this; `cad update auto off` turns it off (the user decides).")
 
 
-def find_app(command, windows_pattern, mac_path):
+def find_app(command, windows_pattern, mac_path, override=None):
+    """Find an optional app on PATH or in its standard location.
+
+    `override` names an environment variable that replaces the search: a path in it is taken as
+    the executable (None when no file is there), and `none` means the app is treated as absent.
+    Windows resets ProgramFiles for each new process, so the search cannot be redirected through
+    it; the variable also serves an app installed outside the standard location.
+    """
+    chosen = os.environ.get(override, "").strip() if override else ""
+    if chosen:
+        if chosen.lower() == "none":
+            return None
+        return chosen if Path(chosen).is_file() else None
     executable = shutil.which(command)
     if executable:
         return executable
@@ -287,7 +300,8 @@ def main():
         ("Blender", find_app("blender", "Blender Foundation/Blender */blender.exe",
                              "/Applications/Blender.app/Contents/MacOS/Blender")),
         ("Bambu Studio", find_app("bambu-studio", "Bambu Studio/bambu-studio.exe",
-                                  "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio")),
+                                  "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+                                  override=BAMBU_STUDIO_ENV)),
     ):
         print(f"{name} (optional): {location or 'not found on PATH or in a standard location'}")
     cad = shutil.which("cad")
