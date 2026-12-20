@@ -655,6 +655,66 @@ python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估
 
 **放在哪裡。** 交付前做的估算放在該版的 `releases/rNNN/strength/`，寫入 `release.md` 的「強度估算」一節。交付後才做的依[交付後補充](#交付後補充)放在 `addenda/`。`result.vtu` 與 `result.glb` 可以重算，留在 `work/`。
 
+### 標準五金
+
+標準的螺絲、螺帽、墊圈可以用零件庫 [bd_warehouse](https://github.com/gumyr/bd_warehouse) 產生，尺寸取自它隨附的標準表，不必手動查表或憑記憶輸入。它也給出螺絲過孔與攻牙孔的建議直徑。
+
+**先告知再使用。** `cad run` 的環境沒有這個零件庫。產生器以 `uv run` 執行，uv 會另外下載一套 build123d 與 CAD 核心到自己的快取，約數百 MB。第一次使用前告知使用者要下載什麼、大小與位置，取得同意後才執行。使用者不同意時，尺寸照原本的做法查標準或型錄。
+
+產生器放在模型的 `references/vendor/`，輸出的 STEP 放在旁邊。`references/vendor/generate_screw.py`：
+
+```python
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["bd-warehouse==0.4.0"]
+# ///
+"""Generate an ISO 4762 socket head cap screw as a reference solid."""
+from pathlib import Path
+
+from bd_warehouse.fastener import SocketHeadCapScrew
+from build123d import export_step
+
+if __name__ == "__main__":
+    folder = Path(__file__).resolve().parent
+    screw = SocketHeadCapScrew("M5-0.8", 16, fastener_type="iso4762", simple=True)
+    solids = screw.solids()
+    solid = solids[0].fuse(*solids[1:]) if len(solids) > 1 else solids[0]
+    assert solid.is_valid and len(solid.solids()) == 1
+    solid.label = "ISO_4762_M5-0.8x16"
+    print("head diameter:", screw.head_diameter, "head height:", screw.head_height)
+    print("clearance holes:", screw.clearance_hole_diameters)
+    print("tap holes:", screw.tap_hole_diameters)
+    export_step(solid, folder / "iso_4762_m5-0.8x16.step")
+```
+
+在模型資料夾執行：
+
+```powershell
+uv run references/vendor/generate_screw.py
+```
+
+輸出如下，過孔分 Close、Normal、Loose 三級：
+
+```text
+head diameter: 8.72 head height: 5.0
+clearance holes: {'Close': 5.3, 'Normal': 5.5, 'Loose': 5.8}
+tap holes: {'Soft': 4.2, 'Hard': 4.5}
+```
+
+模型腳本以 `step.read` 讀入產生的 STEP，放到定位：
+
+```python
+from cad import step
+
+screw = step.read(str(MODEL_DIR / "references/vendor/iso_4762_m5-0.8x16.step")).solids()[0]
+```
+
+- **釘住版本。** 腳本開頭的 `dependencies` 寫明確版本，同一版日後才能重建出相同的零件。規格（直徑、螺距、長度）會隨設計改變時，從 `model.json` 的 `parameters_mm` 讀取。
+- **記下來源。** `brief.md` 的「需另購的零件」寫標準編號、套件與版本，例如「ISO 4762，bd-warehouse 0.4.0」；`release.md` 的重建說明也記套件版本。產生器與 STEP 隨 `source/` 快照保存。
+- **螺紋。** `simple=True` 不畫螺紋，只當參考件、用來開孔或做干涉檢查時用它。要把螺紋印出來時用 `simple=False`；面數會多很多，切片與形狀比對都會變慢。
+- **標準值不等於實物。** 表內是標準的公稱尺寸。使用者買到的零件以卡尺實測為準；過孔與攻牙孔的直徑是給金屬加工用的，列印件的孔通常偏小，螺絲與螺帽都用印的時螺紋也常要放鬆，這些待試配片或試印確認。
+- **表裡沒有的零件。** 磁鐵、非標準件與特定品牌的零件照 [AGENTS.md](../AGENTS.md) 的規則查型錄或量測。熱熔螺母的表只收錄少數廠牌，採用前對照實際購買的型錄。
+
 ### 與上游的差異
 
 上游的目錄範例和匯出說明見 [專案配置](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/project-layout.md) 與 [匯出](https://github.com/earthtojake/text-to-cad/blob/main/skills/cad/references/exports.md)。上游預設把輸出放在 `STEP/`、`STL/`、`3MF/` 等資料夾；本工作室改用 `work/`（暫存）和 `releases/rNNN/`（正式交付），兩者衝突時以工作室規則（`AGENTS.md`）為準。
