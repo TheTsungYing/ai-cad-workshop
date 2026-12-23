@@ -236,7 +236,7 @@ built src/clip.py::clip cold in 4.55s: bodies 1 run; 6 misses, 0 hits; ...
 ```
 
 - `id:` 是文件 ID，之後的命令都用它。ID 由腳本路徑和函式名稱決定，重跑時不變；換了腳本位置或函式名稱才會變。
-- `view:` 是即時預覽網址，交給使用者在瀏覽器開啟。之後每次重跑，已開啟的頁面會自動更新。網址指向本機（`127.0.0.1`），只有執行 cad 服務的那台電腦打得開；使用者在別台電腦或手機上時，改附 `cad model snapshot` 的預覽圖。網址帶 token，不貼到公開的地方。
+- `view:` 是即時預覽網址，交給使用者在瀏覽器開啟。之後每次重跑，已開啟的頁面會自動更新。網址指向本機（`127.0.0.1`），只有執行 cad 服務的那台電腦打得開；使用者在別台電腦或手機上時，改附 `cad model snapshot` 的預覽圖。網址帶 token，只放在回覆裡，不寫進檔案；檔案只記文件 ID。
 - 先核對 `parts` 和 `bounds` 是否符合設計。
 - **沒有 `id:` 行就是沒有建出任何模型**，即使命令沒有報錯；檢查腳本最後是否呼叫了 `@model` 函式。
 - **結束碼不是 0 時，先修好腳本再匯出。** 建模失敗後 cad 仍保留上一次成功的模型，`cad model export`、`snapshot`、`dfm` 會拿舊形狀照做，結束碼仍是 0。不要用管線過濾 `cad run` 的輸出（例如接 `Select-String` 或 `tail`），管線會蓋掉它的結束碼；要篩選時先把輸出存成檔案。
@@ -540,12 +540,12 @@ Not compared:
    - `releases/r001/orientation-report.json`（本版有做擺向比較時）
    - `releases/r001/shape-diff.json`（修改既有版本時，見[前後版形狀比對](#前後版形狀比對)；多個列印件時檔名加零件名稱，例如 `shape-diff_lid.json`）
    - `releases/r001/strength/`（交付前做了[強度估算](#強度估算)時）
-   - `releases/r001/source/`：這版的 `src/`、`model.json` 與重建用到的輸入
+   - `releases/r001/source/`：這版的 `src/`、`model.json`、`brief.md` 與重建用到的輸入
 3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
 
 試片或局部件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。同一模型下的多個零件（例如盒身與盒蓋）以零件名稱命名輸出，例如 `body`、`lid`。
 
-交付之後，版本目錄裡的檔案維持交付時的內容。事後只有兩種追加，都用 `tools/releases.py` 寫入：作廢時 `release.md` 最上面的「狀態」列，以及末尾的「交付後補充」。
+交付之後，版本目錄裡的檔案維持交付時的內容。事後只有三種追加：作廢時 `release.md` 最上面的「狀態」列、末尾的「交付後補充」（這兩種用 `tools/releases.py` 寫入），以及 `bambu/` 的新專案（另取名稱，保留舊檔）。
 
 ### 在 Bambu Studio 開啟交付檔
 
@@ -603,6 +603,8 @@ python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估
 它建立 `releases/r002/addenda/<日期>-strength/`，放入由 `templates/addendum.md` 起草的 `addendum.md`，並在 `release.md` 末尾的「交付後補充」表格追加一列（沒有這一節時補上整節），結論先寫「待填」。主題只用小寫英數字與連字號。同一天同一主題的資料夾已存在時會拒絕，沿用它或換一個主題。
 
 接著把重做這次檢查需要的輸入、腳本、結果摘要與圖放進那個資料夾，在 `addendum.md` 寫明檢查對象、方法、結果、限制與對本版的影響，再把結論填回 `release.md` 的那一列。可以重算的大檔留在 `work/`，在 `addendum.md` 註明位置。試印結果仍記在 `print-log.md`；會改變幾何的修改用下一個交付版本。
+
+下一版的起因是前一版的缺點時，交付新版之前先這樣替前一版補記，之後翻到舊版的人才看得到那個缺點。前一版不能用時改用上一節的作廢。
 
 ### 強度估算
 

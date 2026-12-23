@@ -226,6 +226,23 @@ class PrintSettingsTest(unittest.TestCase):
             self.assertIn("--printer " + ps.shell_argument(project), text)
         self.assertIn("  --no-project", text.splitlines())
         self.assertNotIn("cad model dfm", text)
+        # The option it names gives the commands.
+        code, output, _ = self.run_cli("part", "--no-project")
+        self.assertEqual(code, 0)
+        self.assertIn("cad model dfm", output)
+
+    def test_projects_of_candidates_and_uploads_are_never_found(self):
+        # prints/ holds candidates (rNNN-rcN) and publish/ uploads: neither is a delivered release.
+        model = self.model({})
+        elsewhere = ("prints/2026-12-23-fit/part_r002-rc1.3mf", "prints/bambu/part.3mf", "publish/part.3mf",
+                     "publish/bambu/part.3mf", "releases/r002-rc1/bambu/part_r002-rc1.3mf")
+        for path in elsewhere:
+            self.write(model.parent / path, "x")
+        self.assertEqual(ps.saved_projects(model.parent), ([], []))
+        delivered = "releases/r001/bambu/part.3mf"
+        self.write(model.parent / delivered, "x")
+        self.assertEqual(ps.saved_projects(model.parent), ([delivered], []))
+        self.assertEqual(ps.saved_projects(model.parent, selected=elsewhere[0]), ([elsewhere[0]], []))
 
     def test_explicit_project_and_quoted_command(self):
         model = self.model({})
