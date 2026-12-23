@@ -444,9 +444,10 @@ python tools/slicer_presets.py remember
 python tools/slicer_presets.py set-filament PETG "Generic PETG @BBL A1"
 ```
 
-- `show` 列出這次會用的機型、列印設定與耗材設定檔及各自的來源，不寫入任何檔案。Bambu Studio 目前選的和工作室記的不同時會提醒。
+- `show` 列出這次會用的機型、列印設定與耗材設定檔及各自的來源，不寫入任何檔案。Bambu Studio 目前選的機型、列印設定，或這次計算的材料所用的耗材設定，和工作室記的不同時會提醒；其他材料的耗材設定不同不提醒。
 - `remember` 重新讀取 Bambu Studio 目前的選擇並取代紀錄。使用者在 Bambu Studio 換了層高或耗材、並確認以後都用新的設定時執行。Bambu Studio 選的機型和工作室的機型不同時它會拒絕，先用 `printers.py` 更新設備或在 Bambu Studio 改選。
-- `set-filament` 指定某種材料用哪個耗材設定檔。沒有指定時，工具會找適用這台機型的 `Generic <材料>` 設定檔，並在報告標為推定；找不到或有多個時列出候選，請使用者指定。
+- `set-filament` 指定某種材料用哪個耗材設定檔。沒有指定時，工具會找適用這台機型的 `Generic <材料>` 設定檔，並在報告標為推定；找不到或有多個時列出候選，請使用者指定。這時 Bambu Studio 如果選了同材料的另一個設定（例如自己存的設定），提醒或原因會寫出它的名稱與完整的 `set-filament` 命令；工具不會自動改用它。
+- 在 Bambu Studio 自己存的耗材設定也可以用 `set-filament` 指定。這類設定沒有上層設定時可能缺少切片器要求的欄位，工具寫出完整設定檔時會補上，不改動原本的設定。
 - Bambu Studio 目前選的機型或噴嘴和工作室的設定不同時，工具不採用它的選擇，改用工作室機型與噴嘴的原廠預設，並提醒。
 - 單一模型要用不同的切片設定時，在它的 `model.json` 加 `slicer_overrides`，鍵名用 Bambu Studio 的設定名稱，例如 `{"sparse_infill_density": "30%", "wall_loops": 3}`。
 

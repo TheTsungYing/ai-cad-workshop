@@ -306,6 +306,27 @@ def machine_warnings(flat, book, printer, nozzle):
     return warnings
 
 
+def selected_filaments(current, material, machine, dirs):
+    """Bambu Studio's selected filament presets of this material that fit the machine to be sliced for."""
+    names = []
+    for name in dict.fromkeys(current["filaments"] if current else []):
+        flat = flatten_or_empty(name, dirs)
+        compatible = flat.get("compatible_printers") or []
+        fits = current["machine"] == machine or not isinstance(compatible, list) or not compatible or machine in compatible
+        if fits and same_material(filament_type(flat), material):
+            names.append(name)
+    return names
+
+
+def set_filament_command(material, preset, config_dir, model_json, root, device):
+    """The command that remembers `preset`, on the device this model is sliced for."""
+    command = f'python tools/slicer_presets.py set-filament {material} "{preset}"'
+    if model_json is not None and device != printers.local_settings(Path(config_dir)).get("default_printer"):
+        folder = printers.show_path(Path(model_json).parent, root)
+        command += f' --model "{folder}"' if " " in folder else f" --model {folder}"
+    return command
+
+
 # ---------------------------------------------------------------------------
 # Decision
 
@@ -353,10 +374,11 @@ def choose(config_dir, model_json=None, root=ROOT, filament=None, dirs=None, rem
             result["reason"] = f"{stored_at(device)} 記的設定無法使用：{error}。請用 remember 更新。"
             return result
         if current:
-            current_map = filament_map(current["filaments"], dirs, [])
-            differ = (current["machine"] != record["machine"] or current["process"] != record["process"]
-                      or any(lookup_filament(record_filaments, k) not in (None, v) for k, v in current_map.items()))
-            if differ:
+            # Of the filaments only this slice's material counts: the others change nothing here.
+            recorded = lookup_filament(record_filaments, material)
+            selected = lookup_filament(filament_map(current["filaments"], dirs, []), material)
+            if (current["machine"] != record["machine"] or current["process"] != record["process"]
+                    or (recorded and selected and recorded != selected)):
                 warnings.append(f"{APP} 目前選的是 {describe_selection(current['machine'], current['process'], current['filaments'])}，"
                                 f"與工作室紀錄不同；本次沿用工作室紀錄，要更新請執行 slicer_presets.py remember。")
     elif current:
@@ -438,15 +460,21 @@ def choose(config_dir, model_json=None, root=ROOT, filament=None, dirs=None, rem
         chosen, source = factory_filament, FACTORY
     else:
         candidates = generic_candidates(material, result["machine"], dirs)
+        selected = selected_filaments(current, material, result["machine"], dirs)
+        commands = " 或 ".join(f"`{set_filament_command(material, name, config_dir, model_json, root, device)}`"
+                              for name in selected)
+        hint = f"{APP} 目前選的 {material} 耗材設定是 {'、'.join(selected)}；要用它請在工作室根目錄執行 {commands}。" if selected else ""
         if len(candidates) == 1:
             chosen, source = candidates[0], INFERRED
+            if selected and chosen not in selected:
+                warnings.append(f"{material} 的耗材設定是推定的 {chosen}，工作室沒有紀錄。{hint}")
         elif not candidates:
             result["reason"] = (f"找不到適用 {result['machine']} 的 {material} 耗材設定（Generic 開頭、"
-                                f"filament_type 相符）。請用 set-filament {material} \"<設定檔名稱>\" 指定。")
+                                f"filament_type 相符）。請用 set-filament {material} \"<設定檔名稱>\" 指定。{hint}")
             return result
         else:
             result["reason"] = (f"{material} 有多個可用的耗材設定：{'、'.join(candidates)}。"
-                                f"請用 set-filament {material} \"<設定檔名稱>\" 指定。")
+                                f"請用 set-filament {material} \"<設定檔名稱>\" 指定。{hint}")
             result["candidates"] = candidates
             return result
     try:
@@ -561,8 +589,13 @@ def write_presets(choice, out_dir, dirs=None):
     paths = {}
     for kind in KINDS:
         path = out_dir / f"{kind}.json"
-        path.write_text(json.dumps(flatten(kind, choice[kind], dirs), ensure_ascii=False, indent=2) + "\n",
-                        encoding="utf-8")
+        flat = flatten(kind, choice[kind], dirs)
+        # A preset the user saved without a parent has no type, and the slicer refuses a file
+        # without either key (-5, "The input preset file is invalid").
+        for key, value in (("type", kind), ("from", "User")):
+            if not flat.get(key):
+                flat[key] = value
+        path.write_text(json.dumps(flat, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         paths[kind] = path
     return paths
 

@@ -465,6 +465,78 @@ class SlicerPresetsTest(unittest.TestCase):
         with self.assertRaises(sp.SettingsError):
             sp.write_presets({"status": "undecided", "reason": "x"}, out, self.dirs)
 
+    def test_write_presets_adds_only_missing_type_and_from(self):
+        # A preset saved in Bambu Studio without a parent has no "type"; the slicer then refuses the file (-5).
+        self.legacy()
+        self.preset("filament", "My PETG", "user", inherits="", filament_type=["PETG"], compatible_printers=[A1])
+        self.preset("filament", "My PETG 2", "user", inherits="", filament_type=["PETG"], compatible_printers=[A1],
+                    type="filament", **{"from": "system"})
+        for name, origin in (("My PETG", "User"), ("My PETG 2", "system")):
+            with self.subTest(name=name):
+                self.cli("set-filament", "PETG", name)
+                paths = sp.write_presets(self.choose(filament="PETG"), self.root / "work" / name, self.dirs)
+                for kind, path in paths.items():
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual(data["type"], kind)
+                    self.assertEqual(data["from"], origin if kind == "filament" else "User")
+                self.assertEqual(json.loads(paths["filament"].read_text(encoding="utf-8"))["name"], name)
+
+    def record(self, **filaments):
+        data = self.stored()
+        data["slicer_presets"] = {"machine": A1, "process": A1_PROCESS, "filaments": filaments}
+        self.write(self.local, data)
+
+    def test_inferred_filament_names_the_selected_one(self):
+        self.legacy()
+        self.record(PLA="Generic PLA @BBL A1")
+        self.preset("filament", "My PETG", "user", inherits="", filament_type=["PETG"], compatible_printers=[A1])
+        self.conf(filaments=["Generic PLA @BBL A1", "My PETG"])
+        result = self.choose(filament="PETG")
+        # The inferred preset is still used; the selection is only pointed out.
+        self.assertEqual((result["filament"], result["sources"]["filament"]), ("Generic PETG @BBL A1", sp.INFERRED))
+        warning, = result["warnings"]
+        self.assertIn("Generic PETG @BBL A1", warning)
+        self.assertIn('python tools/slicer_presets.py set-filament PETG "My PETG"', warning)
+        # Nothing to point out: the same preset is selected, or none of this material, or one for another machine.
+        self.filament("Generic PETG @BBL P1S", "PETG", compatible=(P1S,))
+        for machine, names in ((A1, ["Generic PETG @BBL A1"]), (A1, ["Generic PLA @BBL A1"]),
+                               (P1S, ["Generic PETG @BBL P1S"])):
+            with self.subTest(names=names):
+                self.conf(machine=machine, filaments=names)
+                self.assertFalse([w for w in self.choose(filament="PETG")["warnings"] if "set-filament" in w])
+
+    def test_failed_inference_names_the_selected_one(self):
+        self.legacy()
+        self.record(PLA="Generic PLA @BBL A1")
+        for material in ("PA", "TPU"):  # several candidates; none
+            with self.subTest(material=material):
+                self.preset("filament", f"My {material}", "user", inherits="", filament_type=[material],
+                            compatible_printers=[A1])
+                self.conf(filaments=[f"My {material}"])
+                result = self.choose(filament=material)
+                self.assertEqual(result["status"], "undecided")
+                self.assertIn(f'python tools/slicer_presets.py set-filament {material} "My {material}"', result["reason"])
+
+    def test_set_filament_command_reaches_the_model_s_device(self):
+        self.write(self.local, {"default_printer": "家用", "printers": {
+            "家用": {"model": "bambu-a1"}, "工作室": {"model": "bambu-a1", "slicer_presets": {
+                "machine": A1, "process": A1_PROCESS, "filaments": {}}}}})
+        self.preset("filament", "My PETG", "user", inherits="", filament_type=["PETG"], compatible_printers=[A1])
+        self.conf(filaments=["My PETG"])
+        result = self.choose(model_json=self.model({}, printer_profile="工作室"), filament="PETG")
+        warning, = result["warnings"]
+        self.assertIn('set-filament PETG "My PETG" --model models/part', warning)
+
+    def test_only_this_material_is_compared_with_the_record(self):
+        self.legacy()
+        self.record(PLA="Generic PLA @BBL A1", PETG="Generic PETG @BBL A1")
+        self.conf(filaments=["Generic PLA @BBL A1", "Generic PETG HF @BBL A1"])
+        self.assertEqual(self.choose(filament="PLA")["warnings"], [])
+        self.assertTrue(any("與工作室紀錄不同" in w for w in self.choose(filament="PETG")["warnings"]))
+        # The machine and the process are compared whatever the material.
+        self.conf(process="0.20mm Standard @BBL P1S")
+        self.assertTrue(any("與工作室紀錄不同" in w for w in self.choose(filament="PLA")["warnings"]))
+
     # -- layer height for the printability check --------------------------
 
     def layer(self, model_json=None, **kwargs):
