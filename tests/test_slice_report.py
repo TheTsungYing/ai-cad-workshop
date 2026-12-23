@@ -851,6 +851,109 @@ class MeshCheckTest(Workshop):
         self.assertIn(sr.MESH_NOT_CHECKED, doc["parts"][0]["warnings"][0])
 
 
+class NextStepsTest(Workshop):
+    """What the output tells the reader to do about each exit code, and its last line."""
+
+    DELIVER = "可以照常交付"
+    PENDING = "切片進度維持待確認"
+
+    def run_parts(self, *files, **kwargs):
+        """Run the command line; return (exit code, the disposition lines, the last line)."""
+        code, out, err = self.cli("part", *files, "--output", self.out, **kwargs)
+        self.assertEqual(err, "")
+        lines = out.splitlines()
+        steps = [line.split("：", 1)[1] for line in lines if line.startswith("處置：")]
+        saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(saved["next_steps"], steps)
+        return code, steps, lines[-1]
+
+    def test_every_exit_code_ends_with_its_own_line(self):
+        self.model(print_requirements={"supports": "none"})
+        cases = {0: self.stl("ok_a.stl"), 1: self.stl("error_a.stl"), 4: self.stl("support_a.stl"),
+                 5: holed_stl(self.parts / "ok_holed.stl")}
+        last = {}
+        for expected, mesh in cases.items():
+            with self.subTest(expected):
+                code, steps, last[expected] = self.run_parts(mesh)
+                self.assertEqual(code, expected)
+                self.assertTrue(last[expected].startswith(f"結束碼 {expected}："))
+                self.assertEqual(bool(steps), expected != 0)
+        code, steps, last[3] = self.run_parts(self.stl("ok_a.stl"), command=None)
+        self.assertEqual((code, len(steps)), (3, 1))
+        self.assertTrue(last[3].startswith("結束碼 3："))
+        self.assertEqual(len({text.split("：", 1)[1] for text in last.values()}), 5)
+
+    def test_failed_and_skipped_may_be_delivered_with_the_slice_pending(self):
+        for mesh, command in ((self.stl("error_a.stl"), self.command), (self.stl("ok_a.stl"), None)):
+            with self.subTest(mesh.name):
+                _, steps, _ = self.run_parts(mesh, command=command)
+                self.assertEqual(len(steps), 1)
+                self.assertIn(self.DELIVER, steps[0])
+                self.assertIn(self.PENDING, steps[0])
+
+    def test_untrusted_numbers_are_named_as_not_counted(self):
+        _, steps, _ = self.run_parts(self.stl("ok_a.stl"), self.stl("wrong_b.stl"))
+        self.assertEqual(len(steps), 1)
+        self.assertIn("wrong_b.stl", steps[0])
+        self.assertNotIn("ok_a.stl", steps[0])
+        self.assertIn("不採計", steps[0])
+        self.assertIn(self.DELIVER, steps[0])
+
+    def test_unreadable_input_is_not_reported_as_a_failed_slice(self):
+        _, steps, _ = self.run_parts(self.parts / "missing.stl")
+        self.assertEqual(len(steps), 1)
+        self.assertIn("missing.stl", steps[0])
+        self.assertIn("網格也沒有檢查", steps[0])
+
+    def test_unmet_requirements_are_the_user_s_decision(self):
+        self.model(print_requirements={"supports": "none"})
+        _, steps, _ = self.run_parts(self.stl("support_a.stl"))
+        self.assertEqual(len(steps), 1)
+        for text in ("由使用者決定", "print_requirements", "brief.md"):
+            self.assertIn(text, steps[0])
+        self.assertNotIn(self.DELIVER, steps[0])
+
+    def test_several_projects_must_be_chosen_before_delivery(self):
+        self.project("A1 fit.3mf")
+        self.project("A1 final.3mf")
+        code, steps, _ = self.run_parts(self.stl("ok_a.stl"), self.parts / "missing.stl")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(steps), 2)
+        self.assertIn("--project", steps[0])
+        self.assertIn("--no-project", steps[0])
+        self.assertIn(self.PENDING, steps[0])
+        self.assertNotIn(self.DELIVER, steps[1])
+        code, steps, last = self.run_parts(self.stl("ok_a.stl"))
+        self.assertEqual((code, len(steps)), (3, 1))
+        self.assertTrue(last.startswith("結束碼 3："))
+        # Either option settles it.
+        for given in ({"no_project": True}, {"project": "releases/r001/bambu/A1 fit.3mf"}):
+            with self.subTest(given):
+                self.assertEqual(self.report(self.stl("ok_a.stl"), **given)["exit_code"], 0)
+
+    def test_nothing_is_said_to_be_deliverable_beside_an_open_mesh(self):
+        code, steps, last = self.run_parts(holed_stl(self.parts / "ok_holed.stl"), command=None)
+        self.assertEqual(code, 5)
+        self.assertEqual(len(steps), 2)
+        self.assertIn("封閉後才交付", steps[0])
+        self.assertIn("基線", steps[0])
+        self.assertFalse(any(self.DELIVER in step for step in steps))
+        self.assertTrue(last.startswith("結束碼 5："))
+
+    def test_no_report_says_so_on_stderr(self):
+        self.model(print_requirements={"supports": "maybe"})
+        code, out, err = self.cli("part", self.stl("ok_a.stl"), "--output", self.out)
+        self.assertEqual((code, out), (1, ""))
+        lines = err.splitlines()
+        self.assertTrue(lines[-2].startswith("處置："))
+        self.assertEqual(lines[-1], "結束碼 1：沒有產生報告")
+
+    def test_json_output_stays_json(self):
+        code, out, _ = self.cli("part", self.stl("error_a.stl"), "--output", self.out, "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(json.loads(out)["next_steps"]), 1)
+
+
 class RetryTest(Workshop):
     """A slicer process that dies without a result.json is run once more; reported errors are not."""
 
@@ -1014,7 +1117,7 @@ class RequirementsTest(Workshop):
         self.assertIn("不可 → 實測不需要支撐", out)
         self.assertIn("符合", out)
         self.assertIn("用料上限      未設定", out)
-        self.assertNotIn("設計不符合列印要求", out)
+        self.assertNotIn("處置：", out)
 
     def test_supports_none_with_support_fails_with_exit_4(self):
         self.model(print_requirements={"supports": "none"})
@@ -1027,7 +1130,7 @@ class RequirementsTest(Workshop):
         self.assertIn("約 0.15 g", supports["detail"])
         self.assertIn("實測需要支撐（約 0.15 g）", out)
         self.assertIn("不符合", out)
-        self.assertIn("設計不符合列印要求", out)
+        self.assertEqual(out.count("處置：不符合列印要求"), 1)
 
     def test_supports_allowed_takes_figures_from_supported_run(self):
         self.model(print_requirements={"supports": "allowed", "max_time_min": 16, "max_filament_g": 0.45})
@@ -1118,7 +1221,7 @@ class RequirementsTest(Workshop):
         self.assertEqual(code, 4)
         saved = json.loads((self.out / sr.REPORT_NAME).read_text(encoding="utf-8"))
         self.assertEqual([self.entries(p)["supports"]["result"] for p in saved["parts"]], ["pass", "fail"])
-        self.assertEqual(out.count("設計不符合列印要求"), 1)
+        self.assertEqual(out.count("處置：不符合列印要求"), 1)
 
     def test_invalid_requirements_name_the_file(self):
         bad = [{"support": "none"}, {"supports": "no"}, {"supports": False}, {"max_time_min": 0},

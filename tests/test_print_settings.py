@@ -224,6 +224,7 @@ class PrintSettingsTest(unittest.TestCase):
         text = ps.format_text(result)
         for project in projects:
             self.assertIn("--printer " + ps.shell_argument(project), text)
+        self.assertIn("  --no-project", text.splitlines())
         self.assertNotIn("cad model dfm", text)
 
     def test_explicit_project_and_quoted_command(self):
