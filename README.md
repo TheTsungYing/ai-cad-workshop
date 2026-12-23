@@ -159,6 +159,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 新模型的初始文件 | `templates/model/` |
 | 版本說明的範本 | `templates/release.md` |
 | 交付後補充的範本 | `templates/addendum.md` |
+| 上架紀錄的範本 | `templates/publish.md` |
 | 外部參考（市售品等）的範本 | `templates/reference-notes.md` |
 | 拍照與量測說明 | `docs/measuring.md` |
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
@@ -172,8 +173,10 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |
 | 給 Bambu Studio 的模型 | `models/<id>/releases/rNNN/*.step` |
-| 已儲存的 Bambu 切片專案 | `models/<id>/releases/rNNN/bambu/*.3mf` |
-| 試印結果 | `models/<id>/print-log.md` |
+| 這一版要列印的 Bambu 切片專案 | `models/<id>/releases/rNNN/bambu/*.3mf` |
+| 定案前先試印的候選件與它的切片專案 | `models/<id>/prints/<日期>-<主題>/` |
+| 公開上傳用的專案、說明與照片 | `models/<id>/publish/` |
+| 試印結果、試印照片 | `models/<id>/print-log.md`、`models/<id>/references/photos/` |
 | 做完一版的完整範例 | `examples/desk-cable-clip/`（說明見 `examples/README.md`） |
 
 </details>
@@ -182,6 +185,12 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 <summary>你的設計要自己保存</summary>
 
 建議把 `models/` 做成你自己的私人 Git 儲存庫：可以跟 AI 說「把 models 資料夾設成我自己的 Git 儲存庫，每次交付新版本時提交」，需要時再推送到你在 GitHub 等處建立的私人儲存庫。另外也定期把整個 `models/` 複製到雲端硬碟或外接硬碟。
+
+各模型的 `work/` 是可重建的草稿，可能很大，備份時可以略過。略過之前，先確認試印照片已移到 `references/photos/`，印過的專案已移到 `prints/` 或該版的 `bambu/`。用 Git 保存時，在 `models/.gitignore` 寫這一行，只排除各模型第一層的 `work/`，各版本快照裡的 `releases/rNNN/source/work/` 仍會保存：
+
+```text
+*/work/
+```
 
 </details>
 
