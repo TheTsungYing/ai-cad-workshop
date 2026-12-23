@@ -799,6 +799,32 @@ class RunTest(Base):
         self.assertAlmostEqual(case["load_scale_to_strength"]["in_layer"], case["factor"]["in_layer"])
         self.assertEqual(code, 0)
 
+    def test_force_to_reach_only_for_forces_that_add_up(self):
+        def force(*vector):
+            return {"faces": ["tip"], "type": "force", "vector_N": list(vector)}
+        pressure = {"faces": ["tip"], "type": "pressure", "MPa": 0.2}
+        for label, loads, newtons in (("couple", [force(0, 0, 50), force(0, 0, -50)], None),
+                                      ("partly cancelling", [force(0, 0, 50), force(0, 0, -45)], None),
+                                      ("at right angles", [force(0, 0, 5), force(0, 5, 0)], None),
+                                      ("pressure", [pressure], None),
+                                      ("force and pressure", [force(0, 0, -10), pressure], None),
+                                      ("same direction", [force(0, 0, -4), force(0, 0, -6)], 10 * 31 / 5.0)):
+            with self.subTest(label=label):
+                data = scenario()
+                data["cases"]["hang"]["loads"] = loads
+                self.write_scenario(data)
+                code, out, err, cad = self.run_tool(cad=FakeCad(field=scaled(edge_field, 0.1)))
+                case = self.case()
+                summary = (self.model / "work" / "strength" / sc.SUMMARY_NAME).read_text(encoding="utf-8")
+                if newtons is None:
+                    self.assertIsNone(case["load_to_reach_strength_N"])
+                    self.assertAlmostEqual(case["load_scale_to_strength"]["in_layer"], 6.2, places=1)
+                    self.assertIn("負載的 6.2 倍／2.8 倍", out)
+                    self.assertIn("負載的 6.2 倍／2.8 倍", summary)
+                    self.assertTrue(any("負載要放大幾倍" in note for note in case["notes"]))
+                else:
+                    self.assertAlmostEqual(case["load_to_reach_strength_N"]["in_layer"], newtons, places=0)
+
     def test_regions(self):
         self.write_scenario(scenario(regions={"far_end": {"label": "末端", "x": [50, None]}}))
         self.run_tool()
@@ -948,6 +974,240 @@ class RunTest(Base):
         # It needs no solver either.
         code, out, err, _ = self.run_tool("--summarize-only", cad=FakeCad(doctor=DOCTOR_MISSING))
         self.assertEqual(code, 4)
+
+    def baseline(self, change=None, name="before.json"):
+        """Run once, keep the report (changed by `change`) as an earlier release's."""
+        self.run_tool()
+        report = self.report()
+        if change:
+            change(report)
+        (self.model / "work" / name).write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        return report
+
+    def against_baseline(self):
+        code, out, err, cad = self.run_tool("--baseline", "work/before.json")
+        summary = (self.model / "work" / "strength" / sc.SUMMARY_NAME).read_text(encoding="utf-8")
+        section = summary.split("### 和前一版對照")[1].split("### findings")[0]
+        return code, out, section, self.report()["baseline"]["cases"][0]
+
+    def test_baseline_without_a_force_uses_the_scale(self):
+        def couple(report):
+            report["cases"]["hang"]["load_to_reach_strength_N"] = {"in_layer": 0.0, "across_layers": 0.0}
+            report["cases"]["hang"]["load_scale_to_strength"] = {"in_layer": 0.5, "across_layers": 0.25}
+        data = scenario()
+        data["cases"]["hang"]["loads"] = [{"faces": ["tip"], "type": "force", "vector_N": [0, 0, v]} for v in (50, -50)]
+        self.write_scenario(data)
+        self.baseline(couple)  # an old report wrote 0 N for a couple
+        code, out, section, row = self.against_baseline()
+        self.assertIn("負載的 0.5 倍／0.25 倍 → 負載的 0.62 倍／0.28 倍", section)
+        self.assertNotIn("0 N", section)
+        self.assertNotIn("?", section)
+
+    def test_baseline_same_conditions_say_nothing(self):
+        self.baseline()
+        code, out, section, row = self.against_baseline()
+        self.assertEqual(code, 4)
+        self.assertEqual(row["conditions"], [])
+        for text in (out, section):
+            self.assertNotIn("計算條件不同", text)
+            self.assertNotIn("無法判斷", text)
+            self.assertNotIn("受力不同", text)
+
+    def test_baseline_names_each_different_condition(self):
+        def change(report):
+            case = report["cases"]["hang"]
+            report["mesh_settings"] = {"size_mm": 1.0, "refine": [{"center_mm": [0, 5, 2], "radius_mm": 3, "size_mm": 0.5}]}
+            report["material"]["name"] = "PETG"
+            report["material"]["E_MPa"]["value"] = 1500
+            case["mesh"]["size_mm"] = 0.5
+            case["exclude_mm"] = 0.8
+            case["load_items"][0]["load"]["vector_N"] = [0, 0, -5]
+            case["load_items"][0]["area_mm2"] = 40.0
+        self.baseline(change)
+        code, out, section, row = self.against_baseline()
+        self.assertEqual(code, 4)  # a reminder only
+        self.assertEqual([c["item"] for c in row["conditions"]],
+                         ["mesh_size_mm", "mesh_settings", "exclude_mm", "material", "loads", "load_area_mm2"])
+        self.assertEqual({c["state"] for c in row["conditions"]}, {"different"})
+        for text in (out, section):
+            self.assertIn("計算條件不同，應力不能直接比較", text)
+            for words in ("0.5 mm → 1 mm", "refine", "0.8 mm → 1.5 mm", "PETG", "1500 MPa → ", "2060 MPa", "受力不同",
+                          "5 N，−Z → ", "10 N，−Z", "40 mm² → 50 mm²"):
+                self.assertIn(words, text)
+
+    def test_baseline_mesh_and_area_within_five_percent_are_the_same(self):
+        def mesh(report, before):
+            report["cases"]["hang"]["mesh"]["size_mm"] = before
+
+        def area(report, before):
+            report["cases"]["hang"]["load_items"][0]["area_mm2"] = before
+
+        # This release has a 1 mm mesh and a 50 mm2 loaded face.
+        for item, change, now in (("mesh_size_mm", mesh, 1.0), ("load_area_mm2", area, 50.0)):
+            for ratio, different in ((1.04, False), (0.96, False), (1.06, True), (0.94, True)):
+                with self.subTest(item=item, ratio=ratio):
+                    self.baseline(lambda report: change(report, now / ratio))
+                    code, out, section, row = self.against_baseline()
+                    self.assertEqual([c["item"] for c in row["conditions"]], [item] if different else [])
+                    self.assertEqual("計算條件不同" in out, different)
+
+    def test_baseline_exclusion_distance_is_rounded(self):
+        # Against 1.5 mm: one step of the rounding is the same, two steps (more than 10 %) are not.
+        for mm, different in ((1.4, False), (1.6, False), (1.3, True), (1.7, True)):
+            with self.subTest(mm=mm):
+                self.baseline(lambda report: report["cases"]["hang"].update(exclude_mm=mm))
+                row = self.against_baseline()[3]
+                self.assertEqual([c["item"] for c in row["conditions"]], ["exclude_mm"] if different else [])
+
+    def test_baseline_with_another_reading_compares_like_with_like(self):
+        def change(report):
+            adopted = report["cases"]["hang"]["adopted"]
+            adopted.update(source="solver_peak", stress_MPa=93.5)
+            next(e for e in adopted["by_distance"] if e["mm"] == 1.5)["stress_MPa"] = 88.0
+        self.baseline(change)
+        code, out, section, row = self.against_baseline()
+        self.assertEqual([c["item"] for c in row["conditions"]], ["reading"])
+        self.assertEqual((row["before"]["stress_beyond_exclusion_MPa"], row["after"]["stress_beyond_exclusion_MPa"]),
+                         (88.0, 50.0))
+        self.assertIn("93.5 → 50.0", section)
+        self.assertIn("88.0 → 50.0", section)
+        self.assertIn("88.0 → 50.0", out)
+
+    def test_baseline_renamed_faces_are_not_different(self):
+        def change(report):
+            for entries in report["faces"].values():
+                for face in entries:
+                    face["ref"] += "_old"
+            report["cases"]["hang"]["load_items"][0]["load"]["faces"] = ["block/f:xmax_old"]
+        self.baseline(change)
+        self.assertEqual(self.against_baseline()[3]["conditions"], [])
+
+    def test_baseline_old_report_without_the_fields(self):
+        def strip(report):
+            case = report["cases"]["hang"]
+            for key in ("load_items", "exclude_mm", "mesh"):
+                del case[key]
+            del case["adopted"]["source"], case["adopted"]["by_distance"]
+            del report["mesh_settings"], report["material"]
+        self.baseline(strip)
+        code, out, section, row = self.against_baseline()
+        self.assertEqual(code, 4)
+        self.assertEqual({c["state"] for c in row["conditions"]}, {"unknown"})
+        self.assertEqual({c["item"] for c in row["conditions"]},
+                         {"mesh_size_mm", "mesh_settings", "exclude_mm", "reading", "material", "loads", "load_area_mm2"})
+        for text in (out, section):
+            self.assertIn("無法判斷", text)
+            self.assertNotIn("計算條件不同，應力不能直接比較", text)
+        # Not even a case that failed, or one with nothing in it.
+        for before in ({"status": "failed", "adopted": None, "mesh": None}, {"status": "ok"}):
+            self.baseline(lambda report: report["cases"].update(hang=before))
+            self.assertEqual(self.against_baseline()[0], 4)
+
+    def test_baseline_loads_of_an_old_report_come_from_its_results(self):
+        # An older report has no load_items; the result.json beside it records what was solved.
+        data = scenario()
+        data["cases"]["hang"]["loads"][0]["vector_N"] = [0, 0, -5]
+        self.write_scenario(data)
+        self.run_tool(output="work/old")
+        path = self.model / "work" / "old" / sc.REPORT_NAME
+        report = json.loads(path.read_text(encoding="utf-8"))
+        del report["cases"]["hang"]["load_items"]
+        path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        self.write_scenario(scenario())
+        code, out, err, cad = self.run_tool("--baseline", f"work/old/{sc.REPORT_NAME}")
+        row, = self.report()["baseline"]["cases"]
+        self.assertEqual([(c["item"], c["state"]) for c in row["conditions"]], [("loads", "different")])
+        self.assertIn("5 N，−Z → 10 N，−Z", out)
+
+    def two_cases(self):
+        data = scenario()
+        data["cases"]["other"] = json.loads(json.dumps(data["cases"]["hang"]))
+        return data
+
+    def summarize(self):
+        cad = FakeCad(solve=lambda study, out: self.fail("solved again"))
+        code, out, err, _ = self.run_tool("--summarize-only", cad=cad)
+        return code, out, self.report()["cases"]
+
+    def test_summarize_only_refuses_results_of_another_study(self):
+        self.write_scenario(self.two_cases())
+        self.run_tool()
+        solved = self.report()["cases"]
+        study_file = self.model / "work" / "strength" / "hang" / "study.json"
+        recorded = json.loads(study_file.read_text(encoding="utf-8"))
+
+        def loads(data):
+            data["cases"]["hang"]["loads"][0]["vector_N"] = [0, 0, -100]
+
+        def held(data):
+            data["cases"]["hang"]["loads"][0]["faces"] = ["top"]
+            data["faces"]["top"] = {"surface": "plane", "normal": "+Z"}
+
+        for change, words in ((loads, ("負載", "-10", "-100")), (held, ("負載", "block/f:xmax", "block/f:zmax"))):
+            with self.subTest(words=words):
+                data = self.two_cases()
+                change(data)
+                self.write_scenario(data)
+                study_file.write_text("{}", encoding="utf-8")
+                code, out, cases = self.summarize()
+                self.assertEqual(code, 1)
+                self.assertEqual(cases["hang"]["status"], "failed")
+                for word in words:
+                    self.assertIn(word, cases["hang"]["reason"])
+                self.assertEqual(cases["other"]["status"], "ok")
+                self.assertEqual(cases["other"]["adopted"], solved["other"]["adopted"])
+                # The study beside the results is the one that was solved.
+                self.assertEqual(json.loads(study_file.read_text(encoding="utf-8")), recorded)
+        # Both cases use the mesh and the material.
+        for changes, word in (({"mesh": {"size_mm": 0.5}}, "網格"), ({"material": {"name": "PETG"}}, "材料")):
+            with self.subTest(word=word):
+                self.write_scenario({**self.two_cases(), **changes})
+                code, out, cases = self.summarize()
+                self.assertEqual(code, 1)
+                self.assertEqual({c["status"] for c in cases.values()}, {"failed"})
+                self.assertIn(word, cases["hang"]["reason"])
+
+    def test_summarize_only_accepts_what_does_not_change_the_solve(self):
+        self.run_tool()
+        data = scenario(margin=1.2, regions={"far_end": {"label": "末端", "x": [50, None]}})
+        data["cases"]["hang"].update(judged_by="across_layers", why="改用層間", label="新名稱")
+        data["cases"]["hang"]["loads"][0]["vector_N"] = [0, 0, -10.0]
+        self.write_scenario(data)
+        code, out, cases = self.summarize()
+        self.assertEqual(code, 4)
+        self.assertEqual((cases["hang"]["status"], cases["hang"]["judged_by"]), ("ok", "across_layers"))
+        self.assertIn("far_end", cases["hang"]["regions"])
+
+    def test_summarize_only_checks_the_step_and_keeps_the_time(self):
+        self.run_tool()
+        large = self.model / "work" / "strength-recompute" / "strength" / "hang"
+        record = json.loads((large / sc.SOLVE_RECORD).read_text(encoding="utf-8"))
+        self.assertEqual(record["step_sha256"], sc.sha256(self.step))
+        record["elapsed_s"] = 47.5
+        (large / sc.SOLVE_RECORD).write_text(json.dumps(record), encoding="utf-8")
+        code, out, cases = self.summarize()
+        self.assertEqual((code, cases["hang"]["elapsed_s"]), (4, 47.5))
+        self.assertNotIn("無法確認是同一個 STEP", out)
+        # Results of an older version of the tool have no record: summarised, and said.
+        (large / sc.SOLVE_RECORD).unlink()
+        code, out, cases = self.summarize()
+        self.assertEqual((code, cases["hang"]["status"], cases["hang"]["elapsed_s"]), (4, "ok", None))
+        self.assertIn("無法確認是同一個 STEP", out)
+        self.assertIn("無法確認是同一個 STEP",
+                      (self.model / "work" / "strength" / sc.SUMMARY_NAME).read_text(encoding="utf-8"))
+        # Another STEP.
+        (large / sc.SOLVE_RECORD).write_text(json.dumps(record), encoding="utf-8")
+        self.step.write_text("ISO-10303-21; changed", encoding="utf-8")
+        code, out, cases = self.summarize()
+        self.assertEqual((code, cases["hang"]["status"]), (1, "failed"))
+        self.assertIn("STEP", cases["hang"]["reason"])
+
+    def test_failed_solve_leaves_no_solve_record(self):
+        self.run_tool()
+        large = self.model / "work" / "strength-recompute" / "strength" / "hang"
+        self.assertTrue((large / sc.SOLVE_RECORD).is_file())
+        self.run_tool(cad=FakeCad(solve=lambda study, out: (1, json.dumps({"ok": False, "error": "no"}), "")))
+        self.assertFalse((large / sc.SOLVE_RECORD).exists())
 
     def test_json_output(self):
         code, out, err, cad = self.run_tool("--json")

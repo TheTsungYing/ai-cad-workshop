@@ -9,6 +9,10 @@ Reports solids, validity, bounding box and volume; cylindrical features of each 
 channel, boss, partial_boss or arc, with edge fillets and rounds listed apart as radii);
 verified straight bores through touching solids; gaps between facing planes across empty space; and
 walls between opposite parallel planes across material. All lengths in mm, rounded to 0.001.
+
+The CAD kernel's box around a trimmed free-form surface can reach past the surface. Where a shape has
+such faces, each side of its box that lies more than 0.05 mm from a 0.01 mm mesh is read from the
+mesh instead, and the output names it (`mesh_bounds`).
 """
 
 import argparse
@@ -18,15 +22,23 @@ import sys
 from pathlib import Path
 
 import build123d as bd
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepGProp import BRepGProp_Face
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
 from OCP.gp import gp_Pnt, gp_Vec
+from OCP.TopLoc import TopLoc_Location
 
 TOL = 1e-4          # mm, for matching axes, radii and planes
 ANG_TOL = 1e-3      # rad
 TANGENT_DOT = 0.9998
 HALF_TURN_MARGIN = 0.005  # a channel must wrap more than 181.8 deg; an exact half turn is an arc
+# The kernel's box is exact on these; on any other surface it can lie outside the trimmed face.
+ANALYTIC = (bd.GeomType.PLANE, bd.GeomType.CYLINDER, bd.GeomType.CONE, bd.GeomType.SPHERE, bd.GeomType.TORUS)
+BOX_MESH_MM = 0.01       # chord height of the mesh the box is checked against
+BOX_MESH_RAD = 0.1
+BOX_DIFFERENCE_MM = 0.05  # a mesh lies inside round faces, so a smaller difference keeps the kernel's box
 # The wall check sees only flat parallel faces, so its smallest value is not the part's minimum wall.
 WALL_SCOPE_NOTE = "curved and sloped walls not measured; for minimum wall see cad model dfm"
 NOT_MEASURED = [
@@ -76,6 +88,63 @@ def surface_point_normal(face, u, v):
 
 def bbox_dict(box):
     return {"min": vec3(box.min), "max": vec3(box.max), "size": vec3(box.size)}
+
+
+# ---------------------------------------------------------------- outer box
+
+def is_free_form(shape):
+    return any(face.geom_type not in ANALYTIC for face in shape.faces())
+
+
+def mesh_box(face):
+    """[min xyz, max xyz] of a face's mesh nodes; None when the face could not be meshed."""
+    location = TopLoc_Location()
+    mesh = BRep_Tool.Triangulation_s(face.wrapped, location)
+    if mesh is None or not mesh.NbNodes():
+        return None
+    placed = location.Transformation()
+    points = [mesh.Node(i).Transformed(placed) for i in range(1, mesh.NbNodes() + 1)]
+    axes = [[p.X() for p in points], [p.Y() for p in points], [p.Z() for p in points]]
+    return [min(values) for values in axes] + [max(values) for values in axes]
+
+
+def outer_boxes(shape, solids):
+    """Boxes of the whole shape and of each solid, and what was read from a mesh (None for nothing).
+
+    Only the sides that differ are replaced: a mesh cuts across round faces, so the kernel's value
+    stays wherever it is confirmed.
+    """
+    parts = [(None, shape)] + list(enumerate(solids))
+    boxes = [bbox_dict(part.bounding_box()) for _, part in parts]  # first: bounding_box() drops any mesh
+    checked = [is_free_form(part) for _, part in parts]
+    if not any(checked):
+        return boxes[0], boxes[1:], None
+    BRepMesh_IncrementalMesh(shape.wrapped, BOX_MESH_MM, False, BOX_MESH_RAD, True)
+    cache, items, unmeshed = {}, [], 0
+    for (index, part), box, check in zip(parts, boxes, checked):
+        if not check:
+            continue
+        faces = part.faces()
+        for face in faces:
+            if face not in cache:
+                cache[face] = mesh_box(face)
+        found = [cache[face] for face in faces]
+        if None in found:  # a missing face could be the outermost one
+            unmeshed = max(unmeshed, found.count(None))
+            continue
+        sides = []
+        for side in range(6):
+            key, axis = ("min", "max")[side // 3], side % 3
+            value = r3((min, max)[side // 3](b[side] for b in found))
+            if abs(value - box[key][axis]) > BOX_DIFFERENCE_MM:
+                sides.append({"side": f"{'XYZ'[axis]} {key}", "kernel": box[key][axis], "mesh": value})
+                box[key][axis] = value
+        if sides:
+            box["size"] = [r3(high - low) for low, high in zip(box["min"], box["max"])]
+            items.append({"solid_index": index, "sides": sides})
+    if not items and not unmeshed:
+        return boxes[0], boxes[1:], None
+    return boxes[0], boxes[1:], {"mesh_mm": BOX_MESH_MM, "items": items, "unmeshed_faces": unmeshed}
 
 
 def merge_intervals(intervals, gap=TOL):
@@ -328,20 +397,21 @@ def measure(path):
     solids = shape.solids()
     if not solids:
         raise ValueError("no solid in the file (only surfaces, wires or an empty assembly)")
-    bounds = shape.bounding_box()
-    features, fillets, passages = cylindrical_features(shape, solids, bounds)
+    features, fillets, passages = cylindrical_features(shape, solids, shape.bounding_box())
     gaps, walls = plane_pairs(shape)
     other = {}
     for face in shape.faces():
         if face.geom_type not in (bd.GeomType.PLANE, bd.GeomType.CYLINDER):
             other[face.geom_type.name] = other.get(face.geom_type.name, 0) + 1
+    bounds, solid_bounds, mesh_bounds = outer_boxes(shape, solids)
     return {
         "file": str(path),
         "solid_count": len(solids),
         "valid": all(s.is_valid for s in solids),
-        "bounds": bbox_dict(bounds),
+        "bounds": bounds,
+        "mesh_bounds": mesh_bounds,
         "volume_mm3": r3(sum(s.volume for s in solids)),
-        "solids": [{"index": i, "valid": s.is_valid, "bounds": bbox_dict(s.bounding_box()),
+        "solids": [{"index": i, "valid": s.is_valid, "bounds": solid_bounds[i],
                     "volume_mm3": r3(s.volume)} for i, s in enumerate(solids)],
         "cylinders": features,
         "assembly_bores": passages,
@@ -371,6 +441,24 @@ def positions(items, limit=6):
     return text + (f" ... +{len(items) - limit} more" if len(items) > limit else "")
 
 
+def mesh_bounds_lines(data):
+    found = data["mesh_bounds"]
+    lines = []
+    # A single solid's box is the whole shape's: once is enough.
+    items = [item for item in found["items"]
+             if item["solid_index"] is None or data["solid_count"] > 1 or len(found["items"]) == 1]
+    if items:
+        lines.append(f"Size read from a {found['mesh_mm']:g} mm mesh where free-form surfaces make the kernel's box too large:")
+        for item in items:
+            owner = "whole" if item["solid_index"] is None else f"solid {item['solid_index']}"
+            lines.append(f"  {owner}: " + ", ".join(
+                f"{side['side']} {side['mesh']:.3f} (kernel {side['kernel']:.3f})" for side in item["sides"]))
+    if found["unmeshed_faces"]:
+        lines.append(f"Size not checked against a mesh: {found['unmeshed_faces']} face(s) could not be meshed; "
+                     "free-form surfaces can make the size above too large")
+    return lines
+
+
 def human(data):
     size = data["bounds"]["size"]
     lines = [data["file"],
@@ -382,6 +470,8 @@ def human(data):
             lines.append("  solid {}: {} min {} size {} volume {:.3f} mm3".format(
                 s["index"], "valid" if s["valid"] else "INVALID", fmt(s["bounds"]["min"]),
                 fmt(s["bounds"]["size"]), s["volume_mm3"]))
+    if data["mesh_bounds"]:
+        lines += mesh_bounds_lines(data)
     lines.append("Cylindrical features (centers at mid-length):" if data["cylinders"] else "Cylindrical features: none")
     for (index, kind, dia, axis, length, sweep, concave), items in grouped(
             data["cylinders"], lambda f: (f["solid_index"], f["kind"], f["diameter"], f["axis"], f["length"], f["sweep_deg"],

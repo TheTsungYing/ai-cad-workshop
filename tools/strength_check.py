@@ -21,6 +21,9 @@ scenario, and per case study.json, result.json and the pictures); result.vtu and
 failed solve, 3 not run (no solver installed, or no cad), 4 solved but a case is below its margin,
 5 a face condition matches no face or more than one, 6 the STEP cannot be meshed for analysis.
 When several apply: 3, then 5, 6, 1, and 4 last.
+
+--summarize-only reads results solved before. A case is read only when the study recorded in its
+result.json is the one the scenario gives now and the STEP is the one that was solved.
 """
 
 import argparse
@@ -59,10 +62,18 @@ DISTANCE_FACTORS = (0.5, 1, 1.5, 2, 3)
 SENSITIVE_SHARE = 0.1
 BASELINE_AREA_SHARE = 0.05
 BASELINE_MOVE_MM = 1.0
+# What a stress depends on besides the shape, compared with the earlier release's: a mesh size or a
+# loaded area within this share of the earlier one is the same; the exclusion distance is rounded to
+# 0.1 mm, so it differs only when it is off by more than both limits.
+CONDITION_SHARE = 0.05
+EXCLUDE_SHARE, EXCLUDE_STEP_MM = 0.1, 0.1
+# Forces add up to one force when their resultant is this share of the sum of their sizes.
+SAME_DIRECTION_SHARE = 0.999
 WELD_MM = 0.001
 REPORT_NAME = "strength-report.json"
 SUMMARY_NAME = "strength-summary.md"
 FACES_NAME = "faces.json"
+SOLVE_RECORD = "solve-record.json"  # not result.*: beside the large files, what the results came from
 SETUP_PNG = "setup.png"
 AWAY_PNG = "stress-away-from-fixture.png"
 # Texture coordinates for the pictures stay inside the ramp: at its very ends the sampler shows a
@@ -1057,10 +1068,75 @@ def study_for(scenario, case_name, picked, material):
     return study
 
 
+STUDY_TEXT = {"material": "材料數值", "fixtures": "固定", "loads": "負載", "mesh": "網格", "checks": "檢查"}
+
+
+def same_value(a, b):
+    """Equal JSON values, numbers to a relative 1e-6."""
+    if is_number(a) and is_number(b):
+        return math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-9)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same_value, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_value(a[key], b[key]) for key in a)
+    return a == b
+
+
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def study_differences(solved, wanted):
+    """Where two studies differ in what is solved, in words; `margin` and the material's name do not count."""
+    def comparable(study):
+        study = json.loads(json.dumps(study))
+        study.pop("margin", None)
+        if isinstance(study.get("material"), dict):
+            study["material"].pop("name", None)
+        return study
+
+    found = []
+
+    def walk(a, b, path):
+        if same_value(a, b):
+            return
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in list(a) + [key for key in b if key not in a]:
+                walk(a.get(key), b.get(key), f"{path}.{key}" if path else key)
+        elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and all(isinstance(v, dict) for v in a + b):
+            for i, pair in enumerate(zip(a, b)):
+                walk(*pair, f"{path}[{i}]")
+        else:
+            label = STUDY_TEXT.get(re.split(r"[.\[]", path)[0], "")
+            found.append(f"{label} {path}：{json_text(a)} → {json_text(b)}".strip())
+
+    walk(comparable(solved), comparable(wanted), "")
+    return found
+
+
+def load_items(loads, faces):
+    """Each load of a study with the total area of the faces it acts on (None when there is none or it is unknown)."""
+    areas = {face.get("ref"): face.get("area_mm2") for entries in faces.values() for face in entries}
+    items = []
+    for load in loads:
+        found = [areas.get(ref) for ref in load.get("faces") or []]
+        items.append({"load": load, "area_mm2": round(sum(found), 2) if found and all(map(is_number, found)) else None})
+    return items
+
+
+def one_direction_force(loads):
+    """True when every load is a force and they all point the same way, so newtons describe the whole load."""
+    vectors = [load.get("vector_N") for load in loads if load.get("type") == "force"]
+    if len(vectors) != len(loads) or not all(isinstance(v, list) and len(v) == 3 and all(map(is_number, v)) for v in vectors):
+        return False
+    total = sum(norm(v) for v in vectors)
+    return total > 0 and norm([sum(v[i] for v in vectors) for i in range(3)]) >= SAME_DIRECTION_SHARE * total
+
+
 def new_case(scenario, name):
     case = scenario["cases"][name]
     return {"label": case.get("label"), "meaning": case.get("meaning"), "status": None, "reason": None,
-            "loads": [load_text(load) for load in case["loads"]], "load_N": None, "reaction_N": None,
+            "loads": [load_text(load) for load in case["loads"]], "load_items": None, "load_N": None, "reaction_N": None,
             "mesh": None, "solver": None, "fixture_edges": None, "exclude_mm": None, "adopted": None,
             "judged_by": case.get("judged_by", "across_layers"), "judged_by_given": "judged_by" in case,
             "why": case.get("why"), "factor": None, "load_to_reach_strength_N": None, "load_scale_to_strength": None,
@@ -1074,7 +1150,7 @@ def solve_case(runner, step, study_path, large_case, timeout):
     large_case.mkdir(parents=True, exist_ok=True)
     for old in large_case.glob("result.*"):
         old.unlink()
-    for old in ("stress.png", "displacement.png"):
+    for old in ("stress.png", "displacement.png", SOLVE_RECORD):
         if (large_case / old).exists():
             (large_case / old).unlink()
     try:
@@ -1097,6 +1173,37 @@ def solve_case(runner, step, study_path, large_case, timeout):
     if any(text in message for text in MESH_FAILURES) or any(text in (err or "") for text in MESH_FAILURES):
         return "no_mesh", message
     return "failed", f"cad step solve 拒絕或失敗（結束碼 {code}）：{one_line(message, 600)}"
+
+
+def solve_record(large_case):
+    """What was noted when the results in `large_case` were solved; {} for results without a note."""
+    try:
+        record = json.loads((large_case / SOLVE_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def check_solved(case, study, study_path, large_case, step_sha256):
+    """Why results solved before cannot be read as this case's, or None. Restores study.json from them."""
+    solved = json.loads((large_case / "result.json").read_text(encoding="utf-8"))
+    recorded = (solved.get("measurements") or {}).get("study")
+    problems = []
+    if isinstance(recorded, dict):
+        study_path.write_text(json.dumps(recorded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        differences = study_differences(recorded, study)
+        if differences:
+            problems.append("求解條件和現在的情境檔不同（求解時 → 現在）：" + "；".join(differences))
+    else:
+        case["warnings"].append("result.json 沒有記錄求解條件，無法確認和現在的情境檔相同")
+    record = solve_record(large_case)
+    if is_number(record.get("elapsed_s")):
+        case["elapsed_s"] = record["elapsed_s"]
+    if not isinstance(record.get("step_sha256"), str):
+        case["warnings"].append("無法確認是同一個 STEP：這份結果沒有記錄求解時的檔案雜湊")
+    elif record["step_sha256"] != step_sha256:
+        problems.append("STEP 不是求解時的那一個（檔案雜湊不同；重新匯出也會改變雜湊）")
+    return "上次的結果不能沿用，要重新求解。" + "；".join(problems) if problems else None
 
 
 def read_case(case, scenario, case_name, picked, large_case, keep_case, material, exclude_mm, runner, pictures=True):
@@ -1208,6 +1315,9 @@ def read_case(case, scenario, case_name, picked, large_case, keep_case, material
             applied = [sum(f[i] for f in forces) for i in range(3)]
     if body:
         case["notes"].append("含重力或加速度的情境不算「到達強度的力」；改看負載要放大幾倍（load_scale_to_strength）")
+    elif not one_direction_force(case_loads):
+        case["notes"].append("負載不是同一個方向的力（力偶、不同方向的力或壓力），合力不代表負載的大小，"
+                             "不算「到達強度的力」；改看負載要放大幾倍（load_scale_to_strength）")
     elif applied is not None and factor["in_layer"] is not None:
         magnitude = norm(applied)
         case["load_to_reach_strength_N"] = {key: round(magnitude * factor[key], 1) for key in strengths}
@@ -1366,6 +1476,7 @@ def run(args, root=ROOT, runner=None, cwd=None):
         baseline_path = (cwd / args.baseline).resolve()
         baseline = printers.read_json(baseline_path, root)
         baseline["_path"] = rel(baseline_path, model_dir)
+        baseline["_folder"] = str(baseline_path.parent)
 
     # The solver.
     state, detail, version = check_solver(runner)
@@ -1489,17 +1600,20 @@ def run(args, root=ROOT, runner=None, cwd=None):
                 case.update(status="failed", reason=message)
                 codes.append(INPUT_ERROR)
                 continue
+            (large_case / SOLVE_RECORD).write_text(json.dumps(
+                {"step": doc["analysed"]["file"], "step_sha256": doc["analysed"]["sha256"],
+                 "elapsed_s": case["elapsed_s"]}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         elif not (large_case / "result.json").is_file():
             case.update(status="failed", reason=f"--summarize-only 找不到 {rel(large_case / 'result.json', model_dir)}")
             codes.append(INPUT_ERROR)
             continue
-        elif not study_path.is_file():
-            # The study that was solved, as cad solve recorded it.
-            solved = json.loads((large_case / "result.json").read_text(encoding="utf-8"))
-            recorded = (solved.get("measurements") or {}).get("study")
-            if isinstance(recorded, dict):
-                study_path.write_text(json.dumps(recorded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        case["load_items"] = load_items(study["loads"], doc["faces"])
         try:
+            problem = check_solved(case, study, study_path, large_case, doc["analysed"]["sha256"]) if args.summarize_only else None
+            if problem:
+                case.update(status="failed", reason=problem)
+                codes.append(INPUT_ERROR)
+                continue
             read_case(case, scenario, name, picked, large_case, keep_case, material, args.exclude_mm, runner)
         except (OSError, ValueError, KeyError, IndexError, struct.error) as error:
             case.update(status="failed", reason=f"讀不了結果檔：{error}")
@@ -1569,22 +1683,138 @@ def face_changes(baseline, faces):
     return changes
 
 
+def dig(data, *keys):
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data
+
+
+READING_TEXT = {"solver_peak": "求解器峰值", "away_from_fixture_edges": "排除距離外的最大值"}
+LOAD_CONDITIONS = ("loads", "load_area_mm2")
+
+
+def baseline_loads(baseline, name):
+    """The earlier case's load_items; an older report has none, but the result.json beside it has the loads."""
+    items = dig(baseline, "cases", name, "load_items")
+    if items is None:
+        try:
+            result = json.loads((Path(baseline["_folder"]) / name / "result.json").read_text(encoding="utf-8"))
+            items = load_items(dig(result, "measurements", "study", "loads"), baseline.get("faces") or {})
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return None
+    if not (isinstance(items, list) and items and all(isinstance(dig(item, "load"), dict) for item in items)):
+        return None
+    return items
+
+
+def baseline_conditions(baseline, doc, name):
+    """What the two stresses were computed with and does not match: [{item, label, state, before, after}].
+
+    `state` is "different", or "unknown" when the earlier report does not say. Faces are never
+    compared by name: the names change with the shape.
+    """
+    old, new = dig(baseline, "cases", name), doc["cases"][name]
+    found = []
+
+    def check(item, label, before, after, same, show, known=True):
+        if not known or before is None:
+            found.append({"item": item, "label": label, "state": "unknown", "before": None, "after": show(after)})
+        elif not same(before, after):
+            found.append({"item": item, "label": label, "state": "different", "before": show(before), "after": show(after)})
+
+    def near(a, b):
+        return abs(b - a) <= CONDITION_SHARE * abs(a) + 1e-9
+
+    def mm(value):
+        return f"{fmt(value, 3)} mm"
+
+    def number(value):
+        return value if is_number(value) else None
+
+    check("mesh_size_mm", "最終網格尺寸", number(dig(old, "mesh", "size_mm")), new["mesh"]["size_mm"], near, mm)
+    # None is a value here: no mesh settings were given.
+    check("mesh_settings", "網格設定", {"mesh": baseline.get("mesh_settings")}, {"mesh": doc["mesh_settings"]}, same_value,
+          lambda value: json_text(value["mesh"]) if value["mesh"] else "未指定", known="mesh_settings" in baseline)
+    check("exclude_mm", "排除距離", number(dig(old, "exclude_mm")), new["exclude_mm"],
+          lambda a, b: not (abs(a - b) > EXCLUDE_STEP_MM + 1e-9 and abs(a - b) > EXCLUDE_SHARE * a), mm)
+    check("reading", "讀數來源", dig(old, "adopted", "source"), new["adopted"]["source"], same_value,
+          lambda value: READING_TEXT.get(value, str(value)))
+    material = {"name": dig(baseline, "material", "name"), "E_MPa": number(dig(baseline, "material", "E_MPa", "value"))}
+    check("material", "材料", material, {"name": doc["material"]["name"], "E_MPa": doc["material"]["E_MPa"]["value"]},
+          same_value, lambda value: f"{value['name']}，E {fmt(value['E_MPa'])} MPa", known=None not in material.values())
+
+    before, after = baseline_loads(baseline, name), new["load_items"]
+    plain = lambda items: [{k: v for k, v in item["load"].items() if k != "faces"} for item in items]
+    short = lambda items: "；".join(load_text(item["load"]) for item in items)
+    # Two loads can read the same once rounded: then show them in full.
+    rounded_alike = before is not None and short(before) == short(after)
+    check("loads", "負載", before, after, lambda a, b: same_value(plain(a), plain(b)),
+          lambda items: json_text(plain(items)) if rounded_alike else short(items))
+    areas = lambda items: [item.get("area_mm2") for item in items if item["load"].get("faces")]
+    if before is None or areas(before) or areas(after):
+        check("load_area_mm2", "受力面積", None if before is None else areas(before), areas(after),
+              lambda a, b: len(a) == len(b) and all(map(near, a, b)),
+              lambda values: "、".join(f"{fmt(v, 2)} mm²" for v in values) or "沒有受力面",
+              known=before is not None and all(map(is_number, areas(before) + areas(after))))
+    return found
+
+
+def beyond_exclusion(case):
+    """The reading beyond the case's own exclusion distance, whichever reading was adopted."""
+    rows = dig(case, "adopted", "by_distance")
+    for row in rows if isinstance(rows, list) else []:
+        if dig(row, "mm") is not None and dig(row, "mm") == dig(case, "exclude_mm"):
+            return dig(row, "stress_MPa")
+    return None
+
+
 def baseline_table(baseline, doc):
     rows = []
     for name, case in doc["cases"].items():
-        before = (baseline.get("cases") or {}).get(name)
+        before = dig(baseline, "cases", name)
         if not before or case.get("status") != "ok":
             continue
-        rows.append({"case": name, "label": case.get("label"),
-                     "before": {"stress_MPa": (before.get("adopted") or {}).get("stress_MPa"),
-                                "max_displacement_mm": before.get("max_displacement_mm"),
-                                "load_to_reach_strength_N": before.get("load_to_reach_strength_N"),
-                                "mesh_size_mm": (before.get("mesh") or {}).get("size_mm")},
-                     "after": {"stress_MPa": case["adopted"]["stress_MPa"],
-                               "max_displacement_mm": case["max_displacement_mm"],
-                               "load_to_reach_strength_N": case["load_to_reach_strength_N"],
-                               "mesh_size_mm": case["mesh"]["size_mm"]}})
-    return {"file": baseline.get("_path"), "analysed": (baseline.get("analysed") or {}).get("file"), "cases": rows}
+
+        def side(source):
+            return {"stress_MPa": dig(source, "adopted", "stress_MPa"),
+                    "stress_beyond_exclusion_MPa": beyond_exclusion(source),
+                    "max_displacement_mm": dig(source, "max_displacement_mm"),
+                    "load_to_reach_strength_N": dig(source, "load_to_reach_strength_N"),
+                    "load_scale_to_strength": dig(source, "load_scale_to_strength"),
+                    "mesh_size_mm": dig(source, "mesh", "size_mm")}
+
+        rows.append({"case": name, "label": case.get("label"), "before": side(before), "after": side(case),
+                     "conditions": baseline_conditions(baseline, doc, name)})
+    return {"file": baseline.get("_path"), "analysed": dig(baseline, "analysed", "file"), "cases": rows}
+
+
+def baseline_notes(row):
+    """What to say about one row of the comparison: conditions that differ, and those nobody can tell."""
+    different = [c for c in row["conditions"] if c["state"] == "different"]
+    unknown = [c["label"] for c in row["conditions"] if c["state"] == "unknown"]
+    listed = lambda items: "；".join(f"{c['label']} {c['before']} → {c['after']}" for c in items)
+    notes = []
+    if different:
+        others = [c for c in different if c["item"] not in LOAD_CONDITIONS]
+        loads = [c for c in different if c["item"] in LOAD_CONDITIONS]
+        notes.append("計算條件不同，應力不能直接比較" + (f"：{listed(others)}" if others else ""))
+        if loads:
+            notes.append(f"受力不同：{listed(loads)}")
+        if any(c["item"] == "reading" for c in different):
+            before, after = (row[side]["stress_beyond_exclusion_MPa"] for side in ("before", "after"))
+            notes.append(f"改用同一種讀法（排除距離外的最大值）是 {fmt_mpa(before)} → {fmt_mpa(after)} MPa"
+                         if is_number(before) and is_number(after) else "無法判斷同一種讀法的前後差異：缺排除距離那一列的讀數")
+    if unknown:
+        notes.append(f"無法判斷是否相同（前一版的報告沒有記錄）：{'、'.join(unknown)}")
+    return notes
+
+
+def baseline_reach(row):
+    """Newtons when both releases have them, else how many times the load on both sides."""
+    before, after = row["before"], row["after"]
+    if not (before["load_to_reach_strength_N"] and after["load_to_reach_strength_N"]):
+        before, after = ({"load_scale_to_strength": side["load_scale_to_strength"]} for side in (before, after))
+    return " → ".join("無法判斷" if text == "?" else text for text in (reach_text(before), reach_text(after)))
 
 
 # ---------------------------------------------------------------------------
@@ -1755,18 +1985,16 @@ def summary_markdown(doc):
     baseline = doc.get("baseline")
     if baseline:
         lines += [f"### 和前一版對照", "", f"前一版的報告：`{baseline['file']}`（分析對象 `{baseline.get('analysed')}`）。", "",
-                  "| 情境 | 採用的應力 (MPa) 前 → 後 | 最大位移 (mm) 前 → 後 | 到達層內／層間強度的力 (N) 前 → 後 | 網格 (mm) 前 → 後 |",
+                  "| 情境 | 採用的應力 (MPa) 前 → 後 | 最大位移 (mm) 前 → 後 | 到達層內／層間強度的力 前 → 後 | 網格 (mm) 前 → 後 |",
                   "| --- | --- | --- | --- | --- |"]
         for row in baseline["cases"]:
             b, a = row["before"], row["after"]
-
-            def pair(r):
-                return f"{fmt_force(r['in_layer'])}／{fmt_force(r['across_layers'])}" if r else "?"
             lines.append(f"| {md(row['label'] or row['case'])} | {fmt_mpa(b['stress_MPa'])} → {fmt_mpa(a['stress_MPa'])} | "
                          f"{fmt(b['max_displacement_mm'], 2)} → {fmt(a['max_displacement_mm'], 2)} | "
-                         f"{pair(b['load_to_reach_strength_N'])} → {pair(a['load_to_reach_strength_N'])} | "
+                         f"{baseline_reach(row)} | "
                          f"{fmt(b['mesh_size_mm'], 2)} → {fmt(a['mesh_size_mm'], 2)} |")
-        lines.append("")
+        notes = [f"- {md(row['label'] or row['case'])}：{md(note)}" for row in baseline["cases"] for note in baseline_notes(row)]
+        lines += [""] + notes + ([""] if notes else [])
 
     lines += ["### findings", ""]
     for name, case in solved.items():
@@ -1845,6 +2073,8 @@ def format_text(doc):
     for change in doc.get("face_changes", []):
         lines.append(f"  提醒：面 {change['face']} 和前一版比面積變動 {fmt(change['area_change_pct'])}%、"
                      f"中心移動 {fmt(change['center_move_mm'], 2)} mm，請確認仍然是同一個面")
+    for row_ in (doc.get("baseline") or {}).get("cases", []):
+        lines.extend(f"  提醒：{row_['case']} 和前一版比，{note}" for note in baseline_notes(row_))
     for name, case in doc["cases"].items():
         status = case["verdict"] if case["status"] == "ok" else case["status"]
         lines.append(f"  {name}  {case.get('label') or ''}  [{status}]")
