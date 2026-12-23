@@ -125,7 +125,7 @@ jobs:
           $cad = ((cad --version) -split '\s+')[-1]
           # cad doctor's "python  3.12.15 (...)" line: the Python uv chose for cad.
           $doctor = cad doctor | Out-String
-          $python = if ($doctor -match '(?m)^\s*python\s+(\d+\.\d+)') { $Matches[1] } else { 'unknown' }
+          $python = if ($doctor -match '(?m)^\s*python\s+(\d+\.\d+\.\d+)') { $Matches[1] } else { 'unknown' }
           $reference = python -c "import ast, pathlib; t = ast.parse(pathlib.Path('tools/check_setup.py').read_text(encoding='utf-8')); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'REFERENCE_CAD'))"
           $cache = cad cache dir
           "cad=$cad" >> $env:GITHUB_OUTPUT
@@ -139,8 +139,11 @@ jobs:
       # on macOS and Linux; the environment is base/<hash> inside it, per
       # `cad doctor`), built from the cad version. Keying on the installed
       # version means a new cad release always gets its own entry; restore-keys
-      # still seed shared downloads. cad does not use a restored environment
-      # whose Python interpreter is missing; it builds a new one instead.
+      # still seed shared downloads. The environment also records the full path
+      # of the Python it was built with, patch version included on Windows
+      # (C:\hostedtoolcache\windows\Python\3.14.10\...). When the runner image
+      # moves to another patch release, `cad doctor` fails on the restored
+      # environment, so the key names the full Python version.
       - name: Cache cad kernel
         uses: actions/cache@v4
         with:
