@@ -79,6 +79,22 @@ FIXTURES = textwrap.dedent("""
     plate = bd.Shape.cast(plate).solids()[0]
     assert len(plate.faces().filter_by(bd.GeomType.CYLINDER)) > 1
     bd.export_step(plate, str(out / "split_bore.step"))
+    # A 10 mm round post under a wavy free-form surface, bottom at z = -15. The kernel's box reaches more
+    # than 1 mm above the trimmed top, whose real height is measured here as a distance to a plane.
+    import json, math
+    spots = [i - 12 for i in range(25)]
+    waves = bd.Face.make_surface_from_array_of_points([[
+        bd.Vector(x, y, 0.02 * (x * x + y * y) + math.sin(x / 3) * math.cos(y / 3)) for y in spots] for x in spots])
+    under = bd.Solid.extrude(waves, bd.Vector(0, 0, -40))
+    post = (under & bd.Cylinder(5, 30).moved(bd.Location((5, 5, 0)))).solids()[0]
+    top = 100 - post.distance_to(bd.Face.make_rect(200, 200, bd.Plane(origin=(0, 0, 100))))
+    (out / "wavy.json").write_text(json.dumps({"top": top, "kernel_top": post.bounding_box().max.Z}))
+    bd.export_step(post, str(out / "wavy.step"))
+    # The same post beside a 5 mm peg, top at z = 3, that no mesh should round down.
+    peg5 = bd.Cylinder(2.5, 6).moved(bd.Location((5, 20, 0)))
+    bd.export_step(bd.Compound([post, peg5]), str(out / "wavy_and_peg.step"))
+    # The same surface cut square, where the kernel's box is right.
+    bd.export_step((under & bd.Box(20, 20, 30)).solids()[0], str(out / "wavy_square.step"))
     # A STEP with a face but no solid.
     bd.export_step(bd.Face.make_rect(10, 10), str(out / "face_only.step"))
 """)
@@ -280,6 +296,41 @@ class MeasureStepTest(unittest.TestCase):
         self.assertEqual(passage["length"], 5.0)
         self.assertEqual(passage["diameter"], 4.0)
         self.assertEqual(passage["direction"], holes[0]["direction"])
+
+    def test_trimmed_free_form_surface_has_its_real_size(self):
+        step = self.folder / "wavy.step"
+        real = json.loads((self.folder / "wavy.json").read_text(encoding="utf-8"))
+        self.assertGreater(real["kernel_top"], real["top"] + 1)  # else this part no longer shows the fault
+        data = measure(step)
+        for box in (data["bounds"], data["solids"][0]["bounds"]):
+            for value, expected in zip(box["min"] + box["max"][:2], (0, 0, -15, 10, 10)):
+                self.assertNear(value, expected)
+            self.assertNear(box["max"][2], real["top"], 0.02)
+            self.assertNear(box["size"][2], real["top"] + 15, 0.02)
+        overall, solid = data["mesh_bounds"]["items"]
+        self.assertEqual((overall["solid_index"], solid["solid_index"]), (None, 0))
+        self.assertEqual([side["side"] for side in overall["sides"]], ["Z max"])
+        self.assertNear(overall["sides"][0]["kernel"], real["kernel_top"])
+        self.assertEqual(overall["sides"][0]["mesh"], data["bounds"]["max"][2])
+        text = run_tool(step).stdout
+        self.assertIn("Size read from a 0.01 mm mesh where free-form surfaces make the kernel's box too large", text)
+        self.assertEqual(text.count("Z max"), 1)
+
+    def test_only_the_wrong_side_is_read_from_the_mesh(self):
+        data = measure(self.folder / "wavy_and_peg.step")
+        self.assertNear(data["bounds"]["max"][2], 3)  # the peg is the highest
+        self.assertNear(data["bounds"]["max"][1], 22.5)
+        peg, post = sorted(data["solids"], key=lambda s: s["volume_mm3"])
+        self.assertEqual(peg["bounds"]["size"], [5.0, 5.0, 6.0])
+        real = json.loads((self.folder / "wavy.json").read_text(encoding="utf-8"))
+        self.assertNear(post["bounds"]["max"][2], real["top"], 0.02)
+        self.assertEqual([item["solid_index"] for item in data["mesh_bounds"]["items"]], [None, post["index"]])
+
+    def test_box_that_needs_no_mesh_is_kept(self):
+        for name in ("wavy_square", "pin", "plate_hole5", "fillets_only"):
+            with self.subTest(name=name):
+                self.assertIsNone(measure(self.folder / (name + ".step"))["mesh_bounds"])
+        self.assertNotIn("Size read from", run_tool(self.folder / "pin.step").stdout)
 
     def test_errors_exit_nonzero(self):
         not_step = self.folder / "not_a_step.step"

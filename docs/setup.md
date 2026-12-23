@@ -270,7 +270,7 @@ python ../../tools/print_settings.py desk-cable-clip
 
 | 命令 | 用途 |
 | --- | --- |
-| `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明 |
+| `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明。有自由曲面時外尺寸另以網格核對，見下方說明 |
 | `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令。沒有明確設定層高時，帶入這次切片會用的層高 |
 
 DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依序取：模型 `model.json` 的 `slicer_overrides.layer_height`、設定的 `layer_height_mm`（模型、具名設備、共用設定）、這次採用的 Bambu Studio 專案檔、[切片設定](#背景切片)的列印設定檔（工作室紀錄、Bambu Studio 目前選擇、原廠預設）。後兩種會在 `layer_height_mm` 那一列標明來源，例如 `[列印設定檔 0.20mm Standard @BBL A1（工作室紀錄）]`；這只影響檢查，不會寫入任何設定，JSON 的 `effective.layer_height_mm` 仍只代表明確設定的值，推得的值在 `check_layer_height`。有多個專案檔還沒選定、找不到 Bambu Studio 的設定資料夾，或用 `--device` 臨時換機時，層高維持 `to be confirmed` 並說明原因。
@@ -278,6 +278,8 @@ DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依�
 有欄位待確認時，DFM 命令下方的 `Left off, to be confirmed:` 列出沒有帶入的參數。缺的是材料（包含耗材名稱對應不到 cad 材料）或層高時，再多一行 `Incomplete check:`：少了 `--material` 或 `--layer-height`，DFM 不會做與它相關的判定，結果仍可能是 `OK`，不能當成完整的可印性結果。該模型第一次執行 DFM 前看到這一行，先問使用者材料或層高並附建議值（耗材已設定、只是對應不到 cad 材料時不必問）；使用者決定先不定時，在 `release.md` 的「可印性檢查」寫明這次未含的判定。
 
 設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選。[標示作廢的版本](#作廢已交付的版本)會被跳過，並在輸出與 JSON 的 `warnings` 說明跳過了哪一版、改用哪一版；用 `--printer` 明確指定作廢版本的專案時照用，同樣附上提醒。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
+
+零件有自由曲面（平面、圓柱、圓錐、球面、環面以外的面）時，CAD 核心算出的外框可能比實際形狀大。`measure_step.py` 會另以 0.01 mm 的網格核對整件與各實體的外框，某一側相差超過 0.05 mm 時，那一側改採網格的數值，並以 `Size read from a 0.01 mm mesh ...` 列出改了哪一側、原本是多少；JSON 記在 `mesh_bounds`，沒有改動時是 `null`。其餘各側維持核心算出的數值，圓柱等外形不會因網格而變小。有面轉不成網格時不改採網格，並在輸出註明。較早的版本沒有這項核對，拿舊的量測 JSON 當基線比對時，外尺寸的差異可能來自這裡，重新量一次基線即可確認。
 
 組裝 STEP 的圓孔會標出所屬實體編號與圓柱段長度。兩片各厚 3 mm 的板子若各有一個 Ø4 mm 孔，報告會列出兩筆孔位。兩孔同軸、等徑、首尾相接，且整個孔徑沿軸向穿出組裝件的路徑暢通時，另列一條長 6 mm 的貫通孔。JSON 中各孔的 `solid_index` 對應 `solids` 的編號，組裝貫通孔列在 `assembly_bores`。
 
