@@ -111,6 +111,15 @@ class StatusTest(ReleasesCase):
                                          self.model_dir, status))
         self.assertIsNone(rel.input_note(folder / "grip_r001.step", self.model_dir, {}))
 
+    def test_a_candidate_is_not_a_release(self):
+        self.release("r001")
+        candidate = self.release("r002-rc1")
+        self.assertEqual([folder.name for _, folder in rel.release_folders(self.model_dir)], ["r001"])
+        self.assertIsNone(rel.release_of(candidate / "grip_r002-rc1.step", self.model_dir))
+        code, out, _ = self.cli("status", "grip")
+        self.assertEqual((code, "rc1" in out), (0, False))
+        self.assertNotEqual(self.cli("withdraw", "grip", "r002-rc1", "--reason", "x")[0], 0)
+
     def test_status_command_lists_each_release(self):
         first = self.release("r001")
         self.release("r002")

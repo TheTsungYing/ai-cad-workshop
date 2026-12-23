@@ -20,6 +20,11 @@ BRIEF_HEADINGS = (
 )
 
 
+# AGENTS.md is loaded into every conversation: make room before adding to it.
+RULES_LIMIT = 15302
+RELEASE_LINES_LIMIT = 169
+
+
 def read(path):
     return path.read_text(encoding="utf-8")
 
@@ -48,6 +53,14 @@ def relative_links(path):
             yield target
 
 
+class LengthTests(unittest.TestCase):
+    def test_rules(self):
+        self.assertLessEqual(len(read(REPO / "AGENTS.md")), RULES_LIMIT)
+
+    def test_release_template(self):
+        self.assertLessEqual(len(read(REPO / "templates" / "release.md").splitlines()), RELEASE_LINES_LIMIT)
+
+
 class BriefTemplateTests(unittest.TestCase):
     def test_headings_the_rules_name(self):
         found = headings(read(REPO / "templates" / "model" / "brief.md"))
@@ -61,6 +74,12 @@ class BriefTemplateTests(unittest.TestCase):
         for name in ("安裝位置、配合物及實測依據", "方案與選擇理由", "需另購的零件", "列印方式", "設計假設與待量尺寸"):
             self.assertIn(f"「{name}」", rules, name)
             self.assertIn(f"## {name}\n", brief, name)
+
+    def test_files_the_rules_name_exist(self):
+        named = set(re.findall(r"`((?:templates|tools|docs|config)/[\w./-]+)`", read(REPO / "AGENTS.md")))
+        self.assertIn("templates/publish.md", named)
+        for name in named - {"config/workshop.local.json"}:  # made on each computer
+            self.assertTrue((REPO / name).is_file(), name)
 
     def test_reference_notes_is_not_copied_into_new_models(self):
         self.assertTrue((REPO / "templates" / "reference-notes.md").is_file())
@@ -84,6 +103,8 @@ class LinkTests(unittest.TestCase):
     def test_docs(self):
         self.check(REPO / "docs" / "setup.md")
         self.check(REPO / "docs" / "measuring.md")
+        self.check(REPO / "README.md")
+        self.check(REPO / "examples" / "README.md")
 
     def test_sections_the_rules_link_to(self):
         targets = set(relative_links(REPO / "AGENTS.md"))

@@ -400,6 +400,8 @@ def format_text(result):
         lines.append("Multiple Bambu Studio projects found. Rerun with --printer and the project for this print:")
         for project in result["printer_projects"]:
             lines.append("  --printer " + shell_argument(project))
+        lines.append("Or, to check without a saved project, with the settings above:")
+        lines.append("  --no-project")
     else:
         if result["printer_dfm_commands"]:
             lines.append(f"Checking with Bambu Studio project {result['printer_file']}."

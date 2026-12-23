@@ -15,9 +15,10 @@ slicer_presets.py. When the settings have supports off, a second slice with supp
 whether the part needs them. A slicer process that dies without a result is run once more. When
 model.json has print_requirements (supports, max_time_min, max_filament_g, orientation), each sliced
 part is judged against them; otherwise only numbers are reported. It writes slice-report.json and
-prints a summary. Exit codes: 0 ok, 1 failed or untrusted, 3 skipped (not sliced), 4 sliced but the
-print requirements are not met, 5 a mesh is not closed (fix the geometry before delivery; it comes
-before the other codes).
+prints a summary, what to do about every result that is not ok, and a last line with the exit code.
+Exit codes: 0 ok, 1 failed or untrusted, 3 skipped (not sliced, or several saved projects and none
+chosen), 4 sliced but the print requirements are not met, 5 a mesh is not closed (fix the geometry
+before delivery; it comes before the other codes).
 """
 
 import argparse
@@ -53,6 +54,14 @@ SEVERITY = {"ok": 0, "skipped": 1, "untrusted": 2, "failed": 3}
 EXIT_CODES = {"ok": 0, "failed": 1, "untrusted": 1, "skipped": 3}
 REQUIREMENTS_NOT_MET = 4
 MESH_NOT_CLOSED = 5
+EXIT_TEXT = {
+    0: "切片完成，沒有需要處理的結果（標示「未檢查」「未判定」的項目除外）",
+    1: "有零件切片失敗，或切出來的設定與預期不同",
+    3: "沒有切片",
+    REQUIREMENTS_NOT_MET: "切片完成，但不符合列印要求",
+    MESH_NOT_CLOSED: "網格不封閉，優先於其他結束碼",
+}
+NO_REPORT_TEXT = "沒有產生報告"
 # A STEP is also meshed this fine for the closed-mesh check: nearer to what a slicer makes of the
 # STEP itself than cad's default (a quarter per cent of the part).
 FINE_CHECK_TOLERANCE_MM = 0.01
@@ -831,7 +840,7 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
            "app": APP, "app_version": None, "executable": None, "output": str(output),
            "settings_route": None, "project": None, "presets": None, "material": None,
            "material_source": None, "overrides": [], "print_requirements": requirements,
-           "requirements_met": None, "mesh_closed": None,
+           "requirements_met": None, "mesh_closed": None, "project_choices": [], "next_steps": [],
            "warnings": releases.missing_notes(model_dir, withdrawn), "parts": []}
     parts, used = [], set()
     for given in files:
@@ -880,6 +889,7 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
     candidates, reminders = print_settings.saved_projects(model_dir, project, root, skip=no_project)
     print_settings.add_notes(doc["warnings"], reminders)
     if len(candidates) > 1:
+        doc["project_choices"] = candidates
         return skip_all("有多個 Bambu Studio 專案檔，請用 --project 指定本次要用的，或用 --no-project 改用"
                         "工作室的切片設定：" + "、".join(candidates))
     expected, base_args, sources, lead_files = {}, [], {}, []
@@ -1161,6 +1171,45 @@ def requirements_met(parts):
     return True if "pass" in results else None
 
 
+def next_steps(doc):
+    """What to do about each result that is not ok, in the order of the exit codes' precedence.
+
+    A run can have several: exit code 5 also covers parts that failed or were not sliced. The
+    wording for those says the part may be delivered only when nothing else holds the delivery.
+    """
+    def named(status):
+        return "、".join(Path(p["input"]).name for p in doc["parts"] if p["status"] == status)
+
+    unmet = doc["requirements_met"] is False
+    held = doc["mesh_closed"] is False or unmet or bool(doc["project_choices"])
+    pending = ("" if held else "可以照常交付，") + "release.md 的切片進度維持待確認並寫明原因"
+    steps = []
+    if doc["mesh_closed"] is False:
+        steps.append("網格不封閉：通常是零厚度的薄邊或相切的面造成。依破邊位置修正幾何、重新匯出並重跑，封閉後才交付。"
+                     "例外：改造的原件本來就有的破洞，記入基線並由使用者決定。")
+    if unmet:
+        steps.append("不符合列印要求：告訴使用者哪一項不符與實測值，並提出改法（修改形狀、改擺向或放寬要求），由使用者決定。"
+                     "放寬時更新 model.json 的 print_requirements 與 brief.md 的「列印方式」，再切一次。")
+    if doc["project_choices"]:
+        steps.append("有多個專案檔待選：用 --project 指定這次要用的，或用 --no-project 改用工作室的切片設定，然後重跑。"
+                     "這不是可以照常交付的略過；重跑之前切片進度維持待確認。")
+    unread = [p for p in doc["parts"] if p["status"] == "failed" and p["mesh_error"]]
+    if unread:
+        steps.append(f"輸入檔無法使用（{'、'.join(Path(p['input']).name for p in unread)}），網格也沒有檢查："
+                     f"先排除上面列的原因再重跑。仍然無法排除時，{pending}。")
+    if any(p["status"] == "failed" and not p["mesh_error"] for p in doc["parts"]):
+        steps.append(f"切片失敗：能排除的原因（例如檔案或資料夾被占用）先排除再重跑。仍然失敗時，{pending}。")
+    if named("untrusted"):
+        steps.append(f"切出來的設定與預期不同（{named('untrusted')}）：這些零件的支撐、用料與時間數字不採計；{pending}。")
+    if named("skipped") and not doc["project_choices"]:
+        steps.append(f"沒有切片：{pending}。")
+    return steps
+
+
+def exit_line(code, text=None):
+    return f"結束碼 {code}：{text or EXIT_TEXT[code]}"
+
+
 def finish(doc, output):
     statuses = [part["status"] for part in doc["parts"]]
     for part in doc["parts"]:
@@ -1176,6 +1225,7 @@ def finish(doc, output):
     if doc["mesh_closed"] is False:
         # The one result that means "do not deliver this as it is": it comes before the others.
         doc["exit_code"] = MESH_NOT_CLOSED
+    doc["next_steps"] = next_steps(doc)
     doc["app_version"] = next((p.get("app_version") for p in doc["parts"] if p.get("app_version")), None)
     path = Path(output) / REPORT_NAME
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2, default=list) + "\n", encoding="utf-8")
@@ -1252,16 +1302,14 @@ def format_text(doc, other_material=None):
                 lines.append("      " + text.rstrip())
             if part.get("orientation"):
                 lines.append("      " + pad("擺向", 14) + part["orientation"])
-            if any(entry["result"] == "fail" for entry in part.get("requirements", [])):
-                lines.append("    設計不符合列印要求：要修改設計、改擺向或放寬要求，由使用者決定。")
         for message in part["warnings"]:
             lines.append(f"    提醒：{message}")
     if doc.get("print_requirements") is None:
         lines.append("列印要求：未設定，只列數字。")
     lines.extend("提醒：" + message for message in doc["warnings"])
-    if doc.get("mesh_closed") is False:
-        lines.append("網格不封閉：通常是零厚度的薄邊或相切的面造成，請修正幾何後重新匯出。")
     lines.append(f"報告：{doc.get('report_file')}")
+    lines.extend("處置：" + step for step in doc["next_steps"])
+    lines.append(exit_line(doc["exit_code"]))
     return "\n".join(lines)
 
 
@@ -1288,18 +1336,24 @@ def main(argv=None, root=ROOT, dirs=None, command=None, converter=cad_convert):
     parser.add_argument("--tolerance", type=float, help="mesh tolerance in mm for converting STEP (cad step export)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
+
+    def no_report(message):
+        print(f"slice_report: {message}", file=sys.stderr)
+        print("處置：排除上面的原因再重跑；這次沒有任何切片或網格檢查的結果可用。", file=sys.stderr)
+        print(exit_line(1, NO_REPORT_TEXT), file=sys.stderr)
+        return 1
+
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     try:
         doc = report(args.model, args.files, args.output, root=root, filament=args.filament, project=args.project,
                      no_project=args.no_project, timeout=args.timeout, slicer=args.slicer,
                      tolerance=args.tolerance, dirs=dirs, command=command, converter=converter)
     except SettingsError as error:
-        print(f"slice_report: {error}", file=sys.stderr)
-        return 1
+        return no_report(error)
     except OSError as error:
-        print(f"slice_report: 無法寫入輸出資料夾或報告：{error}", file=sys.stderr)
-        return 1
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+        return no_report(f"無法寫入輸出資料夾或報告：{error}")
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=2, default=list))
     else:

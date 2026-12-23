@@ -40,6 +40,7 @@ cad run src/clip.py
 | `slice-report.json`（背景切片回讀與網格是否封閉） | `python ../../tools/slice_report.py <id> <STEP> --output work/<暫存目錄>/slice` |
 | `orientation-report.json`（擺向比較，新功能件第一次建模時） | `python ../../tools/compare_orientations.py <id> <STEP> --output work/<暫存目錄>/orientations` |
 | `shape-diff.json`（與前一版的形狀差異，第二版起） | `cad run ../../tools/compare_shapes.py <前一版的交付檔> <本版的受驗檔> --output-json work/<暫存目錄>/shape-diff.json` |
+| `source/` 快照內的 `brief.md` | 複製交付當時的 `brief.md` |
 | 幾何 3MF 或 STL（使用者需要時） | `cad model export <文件 ID> <檔名>.step <檔名>.geometry.3mf`，與 STEP 出自同一版幾何 |
 | `release.md` 的「切片回讀」「列印要求對照」「設備設定」等章節 | 從現行的 `templates/release.md` 起草 |
 
