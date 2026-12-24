@@ -7,6 +7,7 @@ With REBUILT_CLIP_STEP set, also check that export and require a working cad ser
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -95,6 +96,14 @@ FIXTURES = textwrap.dedent("""
     bd.export_step(bd.Compound([post, peg5]), str(out / "wavy_and_peg.step"))
     # The same surface cut square, where the kernel's box is right.
     bd.export_step((under & bd.Box(20, 20, 30)).solids()[0], str(out / "wavy_square.step"))
+    # A 20 mm block with a step 0.03 mm deep across its top: one face 0.03 mm wide. Beside it a plain
+    # block, and one with eight such faces.
+    sliver = bd.Box(20, 20, 10) - bd.Box(10, 20, 10).moved(bd.Location((10, 0, 9.97)))
+    ridged = bd.Box(20, 20, 10)
+    for k in range(4):
+        ridged -= bd.Box(2, 20, 10).moved(bd.Location((-7.5 + 5 * k, 0, 9.96)))
+    bd.export_step(bd.Compound([sliver, bd.Box(5, 5, 5).moved(bd.Location((40, 0, 0))),
+                                ridged.moved(bd.Location((80, 0, 0)))]), str(out / "slivers.step"))
     # A STEP with a face but no solid.
     bd.export_step(bd.Face.make_rect(10, 10), str(out / "face_only.step"))
 """)
@@ -330,7 +339,39 @@ class MeasureStepTest(unittest.TestCase):
         for name in ("wavy_square", "pin", "plate_hole5", "fillets_only"):
             with self.subTest(name=name):
                 self.assertIsNone(measure(self.folder / (name + ".step"))["mesh_bounds"])
-        self.assertNotIn("Size read from", run_tool(self.folder / "pin.step").stdout)
+        plain = run_tool(self.folder / "pin.step").stdout
+        self.assertNotIn("Size read from", plain)
+        self.assertNotIn("narrower than", plain)
+
+    def test_narrow_faces_are_a_reminder(self):
+        narrow = measure(self.folder / "slivers.step")["narrow_faces"]
+        self.assertEqual(narrow["count"], 9)
+        one, many = sorted(narrow["solids"], key=lambda solid: solid["count"])  # the plain block is not listed
+        self.assertEqual((one["count"], many["count"], len(many["items"])), (1, 8, 5))
+        item, = one["items"]
+        self.assertNear(item["width"], 0.03)
+        self.assertNear(item["area"], 0.6)
+        self.assertEqual(item["surface"], "PLANE")
+        result = run_tool(self.folder / "slivers.step")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("9 face(s) narrower than 0.05 mm", result.stdout)
+        self.assertIn("... +3 more", result.stdout)
+
+    def test_the_output_file_is_checked_before_measuring(self):
+        step = self.folder / "pin.step"
+        report = self.folder / "pin.json"
+        result = run_tool(step, "--output-json", report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = report.read_bytes()
+        self.assertEqual(json.loads(saved)["input_file"], {
+            "name": "pin.step", "sha256": hashlib.sha256(step.read_bytes()).hexdigest(), "bytes": step.stat().st_size})
+        self.assertNotIn("source", json.loads(saved))
+        # The second input cannot be measured: the message is about the output all the same.
+        for target in (report, self.folder / "no" / "such.json"):
+            again = run_tool(self.folder / "face_only.step", "--output-json", target)
+            self.assertNotEqual(again.returncode, 0)
+            self.assertIn("cannot save measurements", again.stderr)
+        self.assertEqual(report.read_bytes(), saved)
 
     def test_errors_exit_nonzero(self):
         not_step = self.folder / "not_a_step.step"

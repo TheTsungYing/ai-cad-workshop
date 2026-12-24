@@ -7,6 +7,7 @@ One `cad run` builds the planted parts and compares them, so the whole file cost
 the runtime, not one per case; the command line's own behaviour is checked in a few runs of its own.
 """
 
+import hashlib
 import json
 import math
 import shutil
@@ -493,6 +494,24 @@ class CompareShapesTest(unittest.TestCase):
         self.assertIn("Use --tolerance 0.025 or less", run["err"])
         # No STEP is meshed for two STLs, so the tolerance does not matter there.
         self.assertEqual(self.runs["meshes_need_no_tolerance"]["code"], 0)
+
+    def test_the_last_line_names_the_exit_code(self):
+        for name, stream in (("saved", "out"), ("not_saved", "out"), ("missing", "err")):
+            run = self.runs[name]
+            self.assertTrue(run[stream].splitlines()[-1].startswith(f"exit code {run['code']}: "), run[stream][-300:])
+        self.assertIn("not saved", self.runs["not_saved"]["out"].splitlines()[-1])
+        for name in ("unexpected", "expected"):
+            run = self.runs[name]
+            self.assertEqual(json.loads(run["out"])["exit_code"], run["code"])  # nothing but JSON on stdout
+        self.assertEqual((self.runs["unexpected"]["code"], self.runs["expected"]["code"]), (4, 0))
+
+    def test_the_report_names_the_files_it_is_about(self):
+        doc = json.loads(self.runs["unexpected"]["out"])
+        for side, name in (("before", "plate.step"), ("after", "hole.step")):
+            data = (self.folder / name).read_bytes()
+            self.assertEqual(doc[side]["input_file"],
+                             {"name": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
+            self.assertEqual(doc[side]["source"], "step")
 
     def test_bad_arguments_end_with_2(self):
         self.assertEqual(self.runs["zero_threshold"]["code"], 2)

@@ -27,6 +27,11 @@ import struct
 import sys
 from pathlib import Path
 
+if __package__:
+    from . import file_record
+else:
+    import file_record
+
 UNIT_FACTORS = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
 HINT_MIN_MM, HINT_MAX_MM = 2.0, 2000.0
 NOT_MEASURED = [
@@ -200,6 +205,7 @@ def measure(path, units="mm"):
         hint = f"largest dimension {largest:.3f} mm: check the file's units (--units)"
     return {
         "file": str(path),
+        "input_file": file_record.describe(path),
         "source": "mesh",
         "format": fmt,
         "units": units,
@@ -290,6 +296,9 @@ def main():
                  f"`cad threemf export {path.name} {stl}`")
     if suffix != ".stl":
         sys.exit(f"measure_mesh: only STL files are read (got {path.suffix or 'no suffix'}): {path}")
+    problem = file_record.new_file_problem(args.output_json) if args.output_json else None
+    if problem:
+        sys.exit(f"measure_mesh: cannot save measurements: {problem}")
     try:
         data = measure(path, args.units)
     except (MeshError, OSError, struct.error) as error:

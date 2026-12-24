@@ -17,7 +17,7 @@ surface to surface, not the size of a feature: for a new hole it is how far the 
 from the old surface, not the hole's diameter; compare_measurements.py reports feature sizes.
 
 With --expect (a box where the change was meant to be, repeatable) the differences outside the
-boxes are listed apart. Exit codes: 0 compared; 1 not compared (a file cannot be read, or the
+boxes are listed apart. The last line of the text names the exit code. Exit codes: 0 compared; 1 not compared (a file cannot be read, or the
 tolerance is more than half the threshold), or compared and printed but --output-json could not be
 written, which comes before 4; 2 bad arguments; 4 compared, and there are differences outside the
 --expect boxes. Without --expect a difference is not a failure: a change is meant to differ. The two files must share one coordinate frame; a part moved or turned as a whole is
@@ -40,6 +40,7 @@ from OCP.TopAbs import TopAbs_REVERSED
 from OCP.TopLoc import TopLoc_Location
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # cad run does not put the script's folder on the path
+import file_record  # noqa: E402
 import measure_mesh  # noqa: E402
 import releases  # noqa: E402
 
@@ -61,6 +62,12 @@ MOVED_SHARE = 50.0        # per cent of the surface over the threshold before a 
 TEXT_REGIONS = 12
 SINGLE_SIDED = 4.0        # a region is "added" when it adds this many times what it removes, and the reverse
 UNEXPECTED = 4
+EXIT_TEXT = {
+    0: "compared; the listed differences, if any, are not a failure",
+    1: "not compared",
+    UNEXPECTED: "compared; there are differences outside the --expect boxes: explain each, or fix the part and run again",
+}
+NOT_SAVED_TEXT = "compared, but the --output-json report was not saved"
 SAME_MM = 1e-6            # a point measured to its own triangle comes out at rounding error (1e-9), not 0
 
 NOT_COMPARED = [
@@ -82,6 +89,10 @@ def r3(value):
 
 def vec(values, digits=3):
     return [0.0 if round(float(v), digits) == 0 else round(float(v), digits) for v in values]
+
+
+def exit_line(code, text=None):
+    return f"exit code {code}: {text or EXIT_TEXT[code]}"
 
 
 def number(value):
@@ -151,6 +162,7 @@ def load(path, tolerance=TOLERANCE_MM):
     if not len(side["tri"]):
         raise InputError(f"cannot read {path}: it holds no surface")
     side["file"] = str(path)
+    side["input_file"] = file_record.describe(path)
     return side
 
 
@@ -436,7 +448,7 @@ def offset_hint(share, low_a, high_a, low_b, high_b, threshold):
 
 def side_record(side):
     low, high = bounds_of(side["tri"])
-    return {"file": side["file"], "source": side["source"], "solid_count": side["solid_count"],
+    return {"file": side["file"], "input_file": side["input_file"], "source": side["source"], "solid_count": side["solid_count"],
             "triangles": int(len(side["tri"])), "closed": side["closed"], "open_edges": side["open_edges"],
             "bounds": {"min": vec(low), "max": vec(high), "size": vec(high - low)},
             "volume_mm3": None if side["volume_mm3"] is None else r3(side["volume_mm3"])}
@@ -536,6 +548,7 @@ def compare(before, after, threshold=THRESHOLD_MM, tolerance=TOLERANCE_MM, expec
         doc["expected"] = {"boxes": [vec(box) for box in boxes],
                            "outside": summary_of([g for g in regions if not g["expected"]]),
                            "inside": summary_of([g for g in regions if g["expected"]])}
+    doc["exit_code"] = UNEXPECTED if doc["expected"] and doc["expected"]["outside"]["regions"] else 0
     return doc
 
 
@@ -712,22 +725,25 @@ def main(argv=None):
         before, after = load(paths[0], args.tolerance), load(paths[1], args.tolerance)
     except InputError as error:
         print(f"compare_shapes: {error}", file=sys.stderr)
+        print(exit_line(1), file=sys.stderr)
         return 1
     notes = [note for note in map(withdrawn_note, paths) if note]
     doc = compare(before, after, args.threshold, args.tolerance, args.expect, args.move_after, notes)
     saved = True
+    ending = None
     if args.output_json:
         try:
             args.output_json.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as error:
             saved = False
+            doc["exit_code"], ending = 1, NOT_SAVED_TEXT
             failure = f"compare_shapes: the comparison is printed, but its report was not saved: {error}"
     # The text names the files as they were given; the JSON holds their full paths.
-    print(json.dumps(doc, indent=2, ensure_ascii=False) if args.json else human(doc, (args.before, args.after)), flush=True)
+    print(json.dumps(doc, indent=2, ensure_ascii=False) if args.json
+          else human(doc, (args.before, args.after)) + "\n" + exit_line(doc["exit_code"], ending), flush=True)
     if not saved:  # after the report, which took the time; 1 even when 4 would apply: the caller has no file
         print(failure, file=sys.stderr)
-        return 1
-    return UNEXPECTED if doc["expected"] and doc["expected"]["outside"]["regions"] else 0
+    return doc["exit_code"]
 
 
 if __name__ == "__main__":
