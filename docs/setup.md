@@ -250,7 +250,8 @@ $id = "71997b58-e5da-5e00-a8c7-b48a17a8b6d0"
 cad model inspect $id
 cad model export $id work/r001/desk-cable-clip_r001.step work/r001/desk-cable-clip_r001.geometry.3mf
 cad model snapshot $id work/r001/desk-cable-clip_r001.png
-cad model dfm $id --process printing --technology fdm
+cad step dfm work/r001/desk-cable-clip_r001.step --process printing --technology fdm --json > work/r001/dfm.json
+python ../../tools/dfm_summary.py work/r001/dfm.json
 ```
 
 macOS 與 Linux 的終端機（zsh、bash）把第一行寫成 `id="71997b58-e5da-5e00-a8c7-b48a17a8b6d0"`，等號兩邊不留空格；其餘各行不變。
@@ -260,19 +261,26 @@ macOS 與 Linux 的終端機（zsh、bash）把第一行寫成 `id="71997b58-e5d
 | `cad model inspect` | 零件名稱、外尺寸、體積 |
 | `cad model export` | 依副檔名寫出檔案（`.step`、`.stl`、`.3mf` 等），可一次寫多個 |
 | `cad model snapshot` | 存一張預覽圖。`--camera` 指定視角（`iso`、`front`、`back`、`left`、`right`、`top`、`bottom`），要多個角度時各存一張 |
-| `cad model dfm ... --process printing --technology fdm` | FDM 可印性檢查。最後一行 `OK` 為通過、`FAILED` 為有錯誤；`info:` 和警告逐項看過。已知設備時加 `--build-volume 256x256x256`、`--layer-height 0.2`、`--nozzle 0.4` |
+| `cad step dfm <受驗檔> --process printing --technology fdm` | FDM 可印性檢查，檢查的是要交付的 STEP 本身。不加 `--json` 時直接印出結果，最後一行 `OK` 為通過、`FAILED` 為有錯誤。完整的參數（設備、層高、材料）由 `print_settings.py --step <受驗檔>` 印出 |
+| `tools/dfm_summary.py` | 把一個或多個 `dfm --json` 的結果彙整成可以貼進 `release.md` 的摘要 |
+
+**可印性檢查只跑這一條。** 交付的檢查以受驗的 STEP 為準。`cad model dfm <文件 ID>` 用同樣的參數檢查還沒匯出的模型，建模途中想先看時可用，交付時不必兩條都跑。有螺牙的零件面很多，一次可能要好幾分鐘，在背景執行。
+
+`dfm_summary.py` 只取 cad 判定的結果（`status`）、發現的問題（`findings`）與沒有檢查到的項目，不改動原來的 JSON。每種問題一列，附件數、最嚴重的一處與位置。JSON 缺欄位或不是 `dfm --json` 的輸出時，它指出缺什麼，結束碼是 1；零件有沒有通過不影響結束碼。
+
+**疑似誤判的「沒有貼平台」。** cad 以網格的最低點當作平台。零件有自由曲面時，網格可能比平的底面低百分之幾 mm，整個底面就被當成懸空，回報 `no_bed_contact`。摘要發現離平台 0.1 mm 以內有朝下的水平平面時，標「疑似誤判」，加總這些平面的面積，並附上判斷依據與確認方法；沒有這種平面時不標。這只是標註，該項仍然列出。要在切片預覽的第一層確認底面確實貼著平台，才能當成誤判。
 
 ### 回讀量測與有效設定
 
 ```powershell
 cad run ../../tools/measure_step.py work/r001/desk-cable-clip_r001.step
-python ../../tools/print_settings.py desk-cable-clip
+python ../../tools/print_settings.py desk-cable-clip --step work/r001/desk-cable-clip_r001.step
 ```
 
 | 命令 | 用途 |
 | --- | --- |
 | `tools/measure_step.py` | 讀回匯出的 STEP 本身，列出實體數、外尺寸、體積、圓孔與圓槽的直徑和位置、平行面之間的槽寬與壁厚；圓角另列，不算成孔。加 `--json` 輸出 JSON。曲面或斜面的壁厚不量，輸出會列明。有自由曲面時外尺寸另以網格核對，見下方說明 |
-| `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令。沒有明確設定層高時，帶入這次切片會用的層高 |
+| `tools/print_settings.py` | 列出模型、具名設備、原廠與共用設定的有效值和來源，並輸出各種耗材對應的 DFM 命令。沒有明確設定層高時，帶入這次切片會用的層高。加 `--step <受驗檔>` 時印出 `cad step dfm <受驗檔>`，不加時印出 `cad model dfm <id>`，兩者的參數相同 |
 
 DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依序取：模型 `model.json` 的 `slicer_overrides.layer_height`、設定的 `layer_height_mm`（模型、具名設備、共用設定）、這次採用的 Bambu Studio 專案檔、[切片設定](#背景切片)的列印設定檔（工作室紀錄、Bambu Studio 目前選擇、原廠預設）。後兩種會在 `layer_height_mm` 那一列標明來源，例如 `[列印設定檔 0.20mm Standard @BBL A1（工作室紀錄）]`；這只影響檢查，不會寫入任何設定，JSON 的 `effective.layer_height_mm` 仍只代表明確設定的值，推得的值在 `check_layer_height`。有多個專案檔還沒選定、找不到 Bambu Studio 的設定資料夾，或用 `--device` 臨時換機時，層高維持 `to be confirmed` 並說明原因。
 
@@ -281,6 +289,12 @@ DFM 命令的 `--layer-height` 用的是這次切片實際會用的層高，依�
 設備工具會取最近有儲存 Bambu Studio 專案的版本。該版只有一個 3MF 時會採用該檔，有多個時會列出候選，用 `--printer` 選一個，或用 `--no-project` 改用工作室的設定。[標示作廢的版本](#作廢已交付的版本)會被跳過，並在輸出與 JSON 的 `warnings` 說明跳過了哪一版、改用哪一版；用 `--printer` 明確指定作廢版本的專案時照用，同樣附上提醒。可在模型資料夾執行 `python ../../tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"` 指定試印或正式件的專案。路徑可用絕對路徑，或相對於模型資料夾。JSON 的 `printer_projects` 列出候選，`printer_file` 是選定的檔案，多個候選尚待選擇時為 `null`。
 
 零件有自由曲面（平面、圓柱、圓錐、球面、環面以外的面）時，CAD 核心算出的外框可能比實際形狀大。`measure_step.py` 會另以 0.01 mm 的網格核對整件與各實體的外框，某一側相差超過 0.05 mm 時，那一側改採網格的數值，並以 `Size read from a 0.01 mm mesh ...` 列出改了哪一側、原本是多少；JSON 記在 `mesh_bounds`，沒有改動時是 `null`。其餘各側維持核心算出的數值，圓柱等外形不會因網格而變小。有面轉不成網格時不改採網格，並在輸出註明。較早的版本沒有這項核對，拿舊的量測 JSON 當基線比對時，外尺寸的差異可能來自這裡，重新量一次基線即可確認。
+
+寬度（2 × 面積 ÷ 周長）小於 0.05 mm 的極窄面以 `Reminder: ... narrower than 0.05 mm` 列出，每個實體最多列 5 個並附總數，JSON 的 `narrow_faces` 記全部的數量。這種碎面常是布林運算或圓角留下的，切片通常不受影響，強度分析的網格卻可能因此產生不了。這是提醒，不影響結束碼。
+
+量測、形狀比對、切片與擺向比較的 JSON 都有 `input_file`，記下量的是哪一個檔：檔名、SHA256 與大小。`releases.py check` 用它核對報告量的是不是交付的那個檔（見[交付](#交付)）。
+
+`measure_step.py`、`measure_mesh.py` 的 `--output-json` 與 `print_settings.py --snapshot` 不覆寫既有的檔案。輸出檔已經存在，或資料夾不存在時，工具在量測之前就停下並說明：檔案仍是上次的內容，請換一個檔名再執行。
 
 組裝 STEP 的圓孔會標出所屬實體編號與圓柱段長度。兩片各厚 3 mm 的板子若各有一個 Ø4 mm 孔，報告會列出兩筆孔位。兩孔同軸、等徑、首尾相接，且整個孔徑沿軸向穿出組裝件的路徑暢通時，另列一條長 6 mm 的貫通孔。JSON 中各孔的 `solid_index` 對應 `solids` 的編號，組裝貫通孔列在 `assembly_bores`。
 
@@ -379,14 +393,20 @@ STEP 由工具呼叫 `cad step export` 轉成網格，所以 cad 服務要在執
 | --- | --- | --- |
 | `ok` | 切片完成，回讀的機型、噴嘴、成型範圍與耗材都和預期相同 | 0 |
 | `failed` | 切片器回報錯誤、逾時或轉檔失敗 | 1 |
-| `untrusted` | 切片完成，但回讀的設定和預期不同。數字不採計 | 1 |
+| `untrusted` | 切片完成，但回讀的設定和預期不同，或被自動分成一盤以上（結果只有第一盤，會少報時間與用料）。數字不採計 | 1 |
 | `skipped` | 找不到 Bambu Studio、無法決定設定，或有多個專案檔待選 | 3 |
 
 結束碼不是 0 時，輸出最後會逐項印出「處置：」，說明要修正、由使用者決定，還是可以照常交付；最後一行是「結束碼 N：意思」。`--json` 與 `slice-report.json` 的 `next_steps` 是同樣的處置文字。
 
 `failed`、`untrusted` 與 `skipped` 不擋交付：先排除能排除的原因，仍然不行就照常交付模型，`release.md` 的切片進度維持待確認並寫明原因。例外是有多個專案檔待選：先選定專案並重跑，不能當成照常交付的略過。工具不會自動改用工作室的設定，因為兩者的層高、牆數或填充不同時，時間與用料可以差一半以上。
 
-切片器程序異常結束（結束碼不是 0，也沒有留下結果）時，工具會自動再跑一次，並在該零件的提醒註明「重試後成功」，或在原因註明「重試一次後仍然失敗」。切片器自己回報的錯誤碼（例如 -100）與逾時不重試。
+**Bambu Studio 不接受設定時。** 訊息是「Bambu Studio 不接受這次的設定（結束碼 -2）」，並列出這次的全部覆寫。工具不重試同一組設定，改用一個 10 mm 的方塊逐項加入覆寫，找出被拒的是哪幾項；要搭配別項才合法的設定不會被誤認。沒有覆寫時，被拒的是設定檔本身。零件是 `failed`，修正 `slicer_overrides` 後重跑。
+
+**覆寫有沒有生效。** 切片後工具從 G-code 讀回每一個覆寫。值和要求的不同時列提醒，例如 `wall_loops` 寫 2.5，實際會變成 2；G-code 沒有寫出的設定標「未回讀」。這只是提醒，不影響結束碼。
+
+**兩件以上時的時間。** 每一件都是單獨切的，各自含開機準備。各件的時間不能相加，整盤的時間要排盤後另外切。
+
+切片器程序異常結束（結束碼不是 0，也沒有留下結果，也不是拒絕設定的 -2）時，工具會自動再跑一次，並在該零件的提醒註明「重試後成功」，或在原因註明「重試一次後仍然失敗」。切片器自己回報的錯誤碼（例如 -100）與逾時不重試。
 
 輸出資料夾裡上一次的檔案刪不掉時（有程式開著其中的檔案，或終端機的工作目錄在裡面），工具會等一下再試，仍然不行就回報「無法清除上一次的輸出」和路徑，只有那個零件是 `failed`。關閉占用的程式後重跑，或換一個 `--output`。
 
@@ -421,7 +441,7 @@ STEP 的實體有效、切片也通過，轉成網格後仍可能有破邊，例
 | 欄位 | 值 | 判定 |
 | --- | --- | --- |
 | `supports` | `"none"` 不可用支撐、`"allowed"` 可以用、`null` 還沒問 | `"none"` 時，切片判定需要支撐就是不符合 |
-| `max_time_min` | 分鐘，或 `null` | 預估總時間超過就是不符合 |
+| `max_time_min` | 分鐘，或 `null`。以單件單獨列印計，不是整盤的時間 | 預估總時間超過就是不符合 |
 | `max_filament_g` | 克，或 `null` | 總用料超過就是不符合 |
 | `orientation` | 文字，或 `null` | 不判定，只供紀錄 |
 
@@ -436,7 +456,7 @@ STEP 的實體有效、切片也通過，轉成網格後仍可能有破邊，例
 
 其他選項：`--tolerance` 指定 STEP 轉網格的公差（有配合的零件依上游 `exports.md` 的 Mesh tolerance），`--timeout` 是每次切片的秒數上限（預設 300），`--slicer` 指定 Bambu Studio 執行檔的位置，`--json` 輸出完整報告。
 
-輸出資料夾內有 `slice-report.json`（隨版保存）、`<零件>_slice-check.gcode.3mf`（只供檢查）、`presets/`（這次用的完整設定檔）、轉出的網格、`mesh-check/`（只供封閉檢查的細網格），以及 `runs/<零件>/` 下每次切片的原始輸出。切片檔沒有經過使用者在畫面上確認擺盤與支撐，要列印時仍在 Bambu Studio 開啟模型、確認後另存專案。
+輸出資料夾內有 `slice-report.json`（隨版保存）、`<零件>_slice-check.gcode.3mf`（只供檢查）、`presets/`（這次用的完整設定檔）、轉出的網格、`mesh-check/`（只供封閉檢查的細網格），`runs/<零件>/` 下每次切片的原始輸出，以及設定被拒時逐項診斷用的 `settings-probe/`。切片檔沒有經過使用者在畫面上確認擺盤與支撐，要列印時仍在 Bambu Studio 開啟模型、確認後另存專案。
 
 查詢與更新工作室記的切片設定，在工作室根目錄執行：
 
@@ -453,6 +473,7 @@ python tools/slicer_presets.py set-filament PETG "Generic PETG @BBL A1"
 - 在 Bambu Studio 自己存的耗材設定也可以用 `set-filament` 指定。這類設定沒有上層設定時可能缺少切片器要求的欄位，工具寫出完整設定檔時會補上，不改動原本的設定。
 - Bambu Studio 目前選的機型或噴嘴和工作室的設定不同時，工具不採用它的選擇，改用工作室機型與噴嘴的原廠預設，並提醒。
 - 單一模型要用不同的切片設定時，在它的 `model.json` 加 `slicer_overrides`，鍵名用 Bambu Studio 的設定名稱，例如 `{"sparse_infill_density": "30%", "wall_loops": 3}`。
+- 要實心填充時，密度和圖樣要一起寫：`{"sparse_infill_density": "100%", "sparse_infill_pattern": "zig-zag"}`。大部分填充圖樣不能用在 100%，只寫密度時 Bambu Studio 會拒絕整組設定。
 
 用工作室紀錄或原廠預設切出來的數字，在使用者沒有另外調整設定時才會和 Bambu Studio 畫面上一致。命令列的行為依 Bambu Studio 版本而異，這個流程在 2.9.1 驗證過。
 
@@ -473,7 +494,7 @@ python ../../tools/compare_orientations.py desk-cable-clip work/r001/desk-cable-
 - 選定不同的擺法後，在模型腳本以表格裡的 `bd.Rot(...)` 轉向並重新匯出，再照一般流程量測與切片。
 - 零件的網格在轉向前檢查一次是否封閉，方式和[背景切片](#網格是否封閉)相同。不封閉時照常比較，表格前會說明破邊的數量與位置，結束碼是 5：先修正幾何再比。
 - 個別擺法切片失敗時不參與排序，表格下方列出原因。切片器異常結束會自動重試一次；它自己回報的錯誤碼（例如 -100）是那份網格在那個擺法下切不出來，重跑也一樣。
-- 結束碼：完成比較是 0；取不到候選、轉檔失敗、每一種都切片失敗，或輸出資料夾裡上一次的檔案被占用而清不掉是 1；找不到 Bambu Studio 或無法決定切片設定是 3，這時只列出 cad 的幾何排名；網格不封閉是 5，優先於其他結束碼。
+- 結束碼：完成比較是 0；取不到候選、轉檔失敗、每一種都切片失敗，或輸出資料夾裡上一次的檔案被占用而清不掉是 1；找不到 Bambu Studio 或無法決定切片設定是 3，這時只列出 cad 的幾何排名；網格不封閉是 5，優先於其他結束碼。輸出的最後一行是「結束碼 N：意思」。
 - 輸出資料夾內有 `orientation-report.json`（該版有做比較時隨版保存）、`meshes/`（各擺法的網格）、`mesh-check/`（只供封閉檢查的細網格）與 `slices/`（切片的輸出）。
 
 候選只有 cad 列出的那些，任意角度的斜放不會被比較。同樣不需要支撐的兩種擺法，表面品質可能不同，仍以試印為準。
@@ -520,7 +541,7 @@ Not compared:
 - `--expect X0 Y0 Z0 X1 Y1 Z1` 給出預期會變的範圍（方框的兩個對角點，可重複）。範圍外的差異會另外列在 `NOT expected` 底下，結束碼是 4。一塊跨出範圍的差異會在邊界被切成兩區。範圍依這次的需求決定，不要看了結果再放大。
 - 兩個檔案要在同一個座標下。整件被平移或轉向時幾乎所有表面都會不同，工具會提示；平移可用 `--move-after DX DY DZ` 對回去。以底面貼平台為原點的零件加厚底座後，上半部會整個上移，也用這個參數對齊後再看其餘的差異。
 - 大部分表面都離另一個形狀很遠時（整件移動、兩個不同的設計），工具不把每個點都量到精確，輸出會有一行 `Note: ... sample points were not measured exactly`，那些區域的最大差異標為 `(max is an upper bound)`：數值不會低估，最多高估一個取樣間距左右。
-- 結束碼：比完了是 0（沒有給 `--expect` 時，有沒有差異都是 0）；檔案讀不到、格式不對，或 `--tolerance` 大於門檻的一半是 1；給了 `--expect` 而範圍外有差異是 4。`--output-json` 寫不進去（資料夾不存在、檔案被占用）時，比對結果照常印出，存檔失敗的訊息印在 stderr，結束碼是 1；這時就算範圍外有差異也是 1 而不是 4，因為要求的報告檔沒有存下來，範圍外的差異仍看得到 `NOT expected`。修正路徑後重跑。
+- 結束碼：比完了是 0（沒有給 `--expect` 時，有沒有差異都是 0）；檔案讀不到、格式不對，或 `--tolerance` 大於門檻的一半是 1；給了 `--expect` 而範圍外有差異是 4。`--output-json` 寫不進去（資料夾不存在、檔案被占用）時，比對結果照常印出，存檔失敗的訊息印在 stderr，結束碼是 1；這時就算範圍外有差異也是 1 而不是 4，因為要求的報告檔沒有存下來，範圍外的差異仍看得到 `NOT expected`。修正路徑後重跑。輸出的最後一行是 `exit code N: ...`，JSON 的 `exit_code` 是同一個數字。
 - 檔案位在已[作廢的版本](#作廢已交付的版本)裡時照常比對，並附上提醒。
 - 和 `measure_step.py` 一樣以 `cad run` 執行。握把大小的零件（約十萬個三角形）一次約 20 到 40 秒，記憶體約 1.5 GB；理線夾約 10 到 20 秒。兩個完全不同的設計互比最慢，握把大小的約 1 分鐘、2 GB。
 - 它不比顏色、名稱、組裝結構，也不指出差異屬於哪一個實體。
@@ -562,7 +583,20 @@ models/<id>/
    - `releases/r001/shape-diff.json`（修改既有版本時，見[前後版形狀比對](#前後版形狀比對)；多個列印件時檔名加零件名稱，例如 `shape-diff_lid.json`）
    - `releases/r001/strength/`（交付前做了[強度估算](#強度估算)時）
    - `releases/r001/source/`：這版的 `src/`、`model.json`、`brief.md` 與重建用到的輸入
-3. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
+3. 從根目錄執行 `python tools/releases.py check desk-cable-clip r001`，補正它列出的項目。
+4. 在 Bambu Studio 選好機型、擺盤與支撐後，專案另存為 `releases/r001/bambu/desk-cable-clip_r001_<機型>.3mf`。
+
+`releases.py check` 只讀取，不更動任何檔案：
+
+| 檢查 | 不符時 |
+| --- | --- |
+| 第一層至少一個交付檔，並有 `release.md`、`source/src`、`source/model.json` | 要補正 |
+| 報告記的 SHA256 和交付檔相同 | 同名的檔雜湊不同時要補正。雜湊不同只代表不是同一個檔，重新匯出也會變，不代表形狀不同：對交付檔重跑那項檢查；或用 `compare_shapes.py` 確認形狀相同並寫進 `release.md`，這時結束碼仍是 4，可以照常交付。報告沒有記雜湊，或量的檔不在第一層時，列為提示「無法核對」。擺向比較的報告不核對：它量的是選定擺法、轉向之前的檔 |
+| 檔案裡沒有帶 token 的預覽網址 | 要補正。只列檔名與個數，不顯示 token。3MF、壓縮檔與圖片不掃描 |
+| `release.md` 沒有留下範本裡一定要改寫的字（`YYYY-MM-DD`、`<受驗檔>` 等），也沒有原封不動的「模型」列與受驗檔案列 | 要補正 |
+| 有 `source/brief.md`、`print-settings.json`、`slice-report.json`，沒有仍是「待填」的格子 | 提示 |
+
+有要補正的項目時結束碼是 4；只有提示時是 0；版本不存在等無法檢查的情形是 1。它不判斷內容對不對，驗收仍照 `brief.md`。對已經交付的舊版執行時，缺少的檔案不回頭補，依[交付後補充](#交付後補充)處理。
 
 試片或局部件以檔名區分，例如 `desk-cable-clip_r002_fit-test.step`。同一模型下的多個零件（例如盒身與盒蓋）以零件名稱命名輸出，例如 `body`、`lid`。
 
@@ -604,7 +638,7 @@ python tools/releases.py status desk-cable-clip
 
 - 把 `releases/r001/release.md` 最上面表格的「狀態」列改成 `**作廢，請勿列印**（日期）：原因。取代版本：r002`，其餘內容不動。舊的 `release.md` 沒有這一列時會補上；連表格都沒有時，在標題下加一行引言。
 
-修正用下一個版本號碼，作廢的號碼不重複使用。新版交付後再執行一次 `withdraw`，加上 `--superseded-by r002` 補記取代版本；重複執行只更新原因與取代版本，日期維持第一次的。標錯時用 `python tools/releases.py restore desk-cable-clip r001` 取消。`status` 列出每一版是有效還是作廢、存有幾個切片專案、有哪些交付後補充；加 `--json` 給程式讀。
+修正用下一個版本號碼，作廢的號碼不重複使用。新版交付後再執行一次 `withdraw`，加上 `--superseded-by r002` 補記取代版本；重複執行只更新原因與取代版本，日期維持第一次的。標錯時用 `python tools/releases.py restore desk-cable-clip r001` 取消。`status` 列出每一版是有效還是作廢、存有幾個切片專案、每項交付後補充的日期、主題與結論，並標出最新有效版本。「最新有效」只看有沒有作廢，不代表該列印那一版。加 `--json` 給程式讀。
 
 標示之後：
 
@@ -622,9 +656,15 @@ python tools/releases.py status desk-cable-clip
 python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估算"
 ```
 
-它建立 `releases/r002/addenda/<日期>-strength/`，放入由 `templates/addendum.md` 起草的 `addendum.md`，並在 `release.md` 末尾的「交付後補充」表格追加一列（沒有這一節時補上整節），結論先寫「待填」。主題只用小寫英數字與連字號。同一天同一主題的資料夾已存在時會拒絕，沿用它或換一個主題。
+它建立 `releases/r002/addenda/<日期>-strength/`，放入由 `templates/addendum.md` 起草的 `addendum.md`，並在 `release.md` 末尾的「交付後補充」表格追加一列（沒有這一節時補上整節），結論先寫「待填」。主題只用小寫英數字與連字號。同一天同一主題的資料夾已存在時會拒絕，沿用它或換一個主題。那張表的表頭不是「日期、主題、結論、資料夾」時也會拒絕，而且不建立任何東西，先改正表格再執行。
 
-接著把重做這次檢查需要的輸入、腳本、結果摘要與圖放進那個資料夾，在 `addendum.md` 寫明檢查對象、方法、結果、限制與對本版的影響，再把結論填回 `release.md` 的那一列。可以重算的大檔留在 `work/`，在 `addendum.md` 註明位置。試印結果仍記在 `print-log.md`；會改變幾何的修改用下一個交付版本。
+接著把重做這次檢查需要的輸入、腳本、結果摘要與圖放進那個資料夾，在 `addendum.md` 寫明檢查對象、方法、結果、限制與對本版的影響，再把結論填回 `release.md` 的那一列：
+
+```powershell
+python tools/releases.py conclude desk-cable-clip r002 2026-12-13-strength "初步估算餘裕 3.1 倍"
+```
+
+`conclude` 只填仍是「待填」的那一列，已有結論時拒絕。結論要更正時另做一次補充。標題、結論與作廢原因裡有帶 token 的預覽網址時，工具會拒絕寫入。可以重算的大檔留在 `work/`，在 `addendum.md` 註明位置。試印結果仍記在 `print-log.md`；會改變幾何的修改用下一個交付版本。
 
 下一版的起因是前一版的缺點時，交付新版之前先這樣替前一版補記，之後翻到舊版的人才看得到那個缺點。前一版不能用時改用上一節的作廢。
 
@@ -656,7 +696,7 @@ python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估
     python ../../tools/strength_check.py desk-cable-clip work/r002-build/desk-cable-clip_r002.step --output work/r002-build/strength --faces-only
     python ../../tools/strength_check.py desk-cable-clip work/r002-build/desk-cable-clip_r002.step --output work/r002-build/strength
 
-第一行只列出挑到的面與採用的材料數值，不求解，用來先確認。第二行求解每個情境（一個情境從幾十秒到兩分鐘），再寫出：
+第一行只列出挑到的面、採用的材料數值與力偶的力矩，不求解，用來先確認。第二行求解每個情境（一個情境從幾十秒到兩分鐘），再寫出：
 
 | 檔案 | 內容 |
 | --- | --- |
@@ -671,9 +711,23 @@ python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估
 | 0 | 都算完，餘裕都在門檻以上 |
 | 1 | 輸入有錯或求解失敗 |
 | 3 | 沒有執行：求解器還沒安裝。同意下載後加 `--allow-download` |
-| 4 | 都算完，但有情境的餘裕低於門檻（預設 2 倍） |
+| 4 | 都算完，但有情境的餘裕低於門檻（預設 2 倍；採用的讀數達到、讀數範圍上限沒達到時也算），或位移超過情境設的上限 |
 | 5 | 挑面條件找不到面，或找到不只一個 |
 | 6 | 這個檔案產生不了分析網格，要另建簡化模型 |
+
+輸出的最後一行是「結束碼 N：意思」。
+
+**負載怎麼寫。** 每種負載只有一個數值欄位，寫錯名稱或缺少時在求解前就停下：
+
+| `type` | 數值欄位 | `faces` |
+| --- | --- | --- |
+| `force` | `vector_N`：`[Fx, Fy, Fz]`，平均分佈在所列的面上 | 要寫 |
+| `pressure` | `pressure_MPa`：一個數，正值往零件內壓 | 要寫 |
+| `gravity`、`acceleration` | `vector_g`：`[x, y, z]`，以 g 為單位，例如往下的重力是 `[0, 0, -1]` | 不寫，作用在整個零件 |
+
+位移要有上限時，在情境加 `"checks": [{"kind": "displacement", "limit_mm": 0.5, "faces": ["load_face"]}]`，`faces` 用 `strength.json` 裡的面名稱，不寫時看整個零件。位移超過上限時結束碼是 4，摘要會列出實測值與上限。應力檢查會自動補上。
+
+**扭轉用力偶。** 用兩個大小相同、方向相反的力表示扭轉時，`--faces-only` 會印出它們對零件原點的力矩（N·mm）。知道力矩應該是多少時，在情境寫 `"expected_moment_N_mm": [Mx, My, Mz]`，相差超過 3% 工具就在求解前停下（結束碼 1）。曲面上的壓力、重力與加速度的力矩算不出來，標「未計入」；有未計入的負載時不比對。
 
 **只重新彙整。** 只改判讀方式（`judged_by`、`why`）、餘裕門檻、名稱或 `regions` 時，加 `--summarize-only` 重跑，不必重新求解。工具會核對上次求解的條件與 STEP：負載、固定或受力的面、材料數值、網格或 STEP 不同時，該情境標為失敗並列出差異，其他情境照常彙整，結束碼是 1，這時要重新求解。STEP 以檔案雜湊比對，重新匯出一次也算不同。較早版本留下的結果沒有記錄雜湊，照常彙整並標明「無法確認是同一個 STEP」。
 
@@ -681,9 +735,9 @@ python tools/releases.py addendum desk-cable-clip r002 strength "強度初步估
 
 **和前一版對照。** 加 `--baseline <前一版的 strength-report.json>` 會列出前後版的應力、位移與到達強度的力。應力也受計算條件影響，工具會比對最終網格尺寸、網格設定、排除距離、讀數來源、材料，以及各負載的大小、方向與受力面積。網格尺寸與受力面積相差 5% 以內視為相同。有不同時標明「計算條件不同，應力不能直接比較」並列出前後值；讀數來源不同時，另列兩版以同一種讀法得到的數字；前一版的報告沒有記錄的項目寫「無法判斷」。這些只是提醒，不影響結束碼。要讓兩版的網格接近，可在 `strength.json` 的 `mesh.size_mm` 指定前一版的最終網格尺寸；cad 仍可能自動加密，以報告列出的最終尺寸為準。
 
-**為什麼不直接用求解器報的最大應力。** 分析把固定面當成完全不動，固定面的邊緣因此會算出很高、但實際上不存在的應力，網格越細數字越高。工具找出固定面的邊緣，改讀離邊緣一段距離（預設網格尺寸的 1.5 倍）以外的最大應力，並列出不同距離的讀數。真正吃力的地方如果緊鄰固定面，讀數會隨距離變，工具會標出來並給範圍。零件最窄處剛好就在固定面邊緣時（例如從牆面伸出的懸臂根部），這個讀法會低估，要在分析用的模型把固定面移遠。
+**為什麼不直接用求解器報的最大應力。** 分析把固定面當成完全不動，固定面的邊緣因此會算出很高、但實際上不存在的應力，網格越細數字越高。工具找出固定面的邊緣，改讀離邊緣一段距離（預設網格尺寸的 1.5 倍）以外的最大應力，並列出不同距離的讀數。真正吃力的地方如果緊鄰固定面，讀數會隨距離變，工具會標出來並給範圍；`regions` 指定的範圍也一樣。網格尺寸 1 到 2 倍之間的讀數跨過所對照的強度時，這個情境沒有可用的結論：工具這樣寫明，餘裕以範圍上限計，結束碼是 4。沒有跨過強度，但只有採用的讀數達到餘裕門檻、範圍上限沒達到時，結束碼也是 4：工具保留採用的應力與餘裕，另外列出範圍上限和它的餘裕。`regions` 的讀數只提醒，不影響結束碼。這兩種情形都要加密網格，或在分析用的模型把固定面移遠再算。零件最窄處剛好就在固定面邊緣時（例如從牆面伸出的懸臂根部），這個讀法會低估，要在分析用的模型把固定面移遠。
 
-**交付的檔案算不動時。** 曲面多的零件常常產生不了分析網格（結束碼 6）。這時另建一個分析用的簡化模型：保留受力路徑上的形狀，把不受力的曲面換成簡單的形狀，在 `strength.json` 的 `analysis_model` 寫明改了什麼、為什麼不影響結果，執行時加 `--delivered <交付的 STEP>` 讓工具列出兩者外尺寸與體積的對照。
+**交付的檔案算不動時。** 曲面多的零件常常產生不了分析網格（結束碼 6）。錯誤訊息點名的面不一定是受力面，也不一定是要改的面：先看它自己的面積，再檢查和它共邊的碎面、小倒角或自由曲面。改不掉時另建一個分析用的簡化模型：保留受力路徑上的形狀，把不受力的曲面換成簡單的形狀，在 `strength.json` 的 `analysis_model` 寫明改了什麼、為什麼不影響結果，執行時加 `--delivered <交付的 STEP>` 讓工具列出兩者外尺寸與體積的對照。
 
 **材料數值有來源。** `config/print-materials.json` 收錄 PLA 與 PETG 的彈性模數、強度與密度，每筆附原廠資料表、網址與查證日期，層內與層間分開記。原廠資料表沒有的欄位（例如蒲松比）是 `null`，要用時由 AI 說明採用的假設值並標示「假設」。使用者的耗材有對應來源時用該來源；沒有時強度取各來源的最低值再減去公差，彈性模數取各來源、各方向的最低值。
 
