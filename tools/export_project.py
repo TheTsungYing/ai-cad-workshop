@@ -16,6 +16,8 @@ The project is then read back (the two fields, the settings, parts, heights, one
 once more with --uptodate, which reloads the system presets as opening it does. Only a project that
 passes is written into the output folder, where an existing one is never replaced. export-report.json
 has the details. The user still opens the project and checks it before printing.
+Whether the parts need support is not checked here: that is slice_report.py's 需要支撐. This tool only
+says whether the project turns support on and whether the plate then got any.
 Exit codes: 0 exported, 1 failed or a check did not pass, 3 skipped (no Bambu Studio, or no settings
 decided), 4 the parts do not fit on one plate, 5 a mesh is not closed.
 """
@@ -273,6 +275,7 @@ def export(model, items, output, *, root=ROOT, cwd=None, filament=None, toleranc
            "reason": None, "created": datetime.now().astimezone().isoformat(timespec="seconds"), "app": APP,
            "app_version": None, "output": str(output), "project": None, "project_file": None, "presets": None,
            "material": None, "material_source": None, "overrides": overrides, "inherits": None, "listed": None,
+           "print_requirements": requirements,
            "parts": [], "objects": [], "plate": None, "warnings": releases.missing_notes(model_dir, withdrawn)}
     try:
         build(doc, items, output, root=root, cwd=cwd, config=config, model_json=model_json, overrides=overrides,
@@ -332,6 +335,7 @@ def build(doc, items, output, *, root, cwd, config, model_json, overrides, requi
                                    "--arrange", "1", "--outputdir", str(folder), "--export-3mf", name, *files],
                          folder, timeout, name)
     data, objects = read_project(project)
+    enabled = support_enabled(data)
     doc["objects"] = [{"name": o["name"], "plate": o["plate"], "instances": o["instances"],
                        "size_mm": o["bounds"]["size"], "turned": o["placement"]["rotated"]} for o in objects]
     height = sr.number(sr.first(flats["machine"].get("printable_height")))
@@ -362,10 +366,11 @@ def build(doc, items, output, *, root, cwd, config, model_json, overrides, requi
         problems.append(f"切片結果有 {len(run['objects'])} 個物件，預期 {len(files)} 個")
     if problems:
         raise Stop(FAILED, "；".join(problems))
+    # support_used False with support not enabled does not mean that no support is needed.
     doc["plate"] = {"time_s": run["time_s"], "total_g": run["total_g"], "total_m": run["total_m"],
-                    "support_used": run["support_used"], "support_g": run["support_g"],
+                    "support_enabled": enabled, "support_used": support_made(run), "support_g": run["support_g"],
                     "slicer_warnings": run["part_warnings"]}
-    if requirements.get("supports") == "none" and run["support_used"]:
+    if requirements.get("supports") == "none" and doc["plate"]["support_used"]:
         doc["warnings"].append("列印要求是不用支撐，但這一盤切出了支撐。")
 
     # Under its own name only when complete: a part of a file would stop the next run as a project.
@@ -373,6 +378,41 @@ def build(doc, items, output, *, root, cwd, config, model_json, overrides, requi
     shutil.copyfile(project, partial)
     partial.replace(target)
     doc.update(project=str(target), project_file=file_record.describe(target))
+
+
+def support_enabled(data):
+    """Whether the project's own settings turn support on; None when they do not say."""
+    return {"1": True, "true": True, "0": False, "false": False}.get((sr.first(data.get("enable_support")) or "").lower())
+
+
+def support_made(run):
+    """Whether the slice made support, from the G-code as slice_report.py does; None when unknown.
+
+    Bambu Studio's own support_used is true whenever support is turned on, made or not.
+    """
+    if run["support_used"] is False:
+        return False
+    if run["support_g"] is not None:
+        return run["support_g"] > sr.SUPPORT_THRESHOLD_G
+    return True if run["support_s"] else None
+
+
+def support_text(plate):
+    """The 支撐 row. A slice without support says nothing about whether the parts need it."""
+    if plate["support_enabled"]:
+        used = {True: "有切出支撐", False: "沒有切出支撐"}.get(plate["support_used"], "讀不到有沒有切出支撐")
+        return f"專案已開啟支撐，這一盤{used}"
+    state = "專案沒有開啟支撐" if plate["support_enabled"] is False else "無法判斷專案有沒有開啟支撐"
+    return f"{state}；這支工具沒有檢查需不需要，請看切片報告（slice_report.py）的「需要支撐」"
+
+
+def support_step(supports):
+    """What to do when the slice report finds that a part of a project without support needs it."""
+    if supports == "none":
+        return "切片報告說需要支撐時：列印要求是不用支撐，照切片報告結束碼 4 的處置，不要直接開啟。"
+    ask = "" if supports == "allowed" else "列印要求沒有記能不能用支撐，先問使用者；可以用就"
+    return (f"切片報告說需要支撐時：{ask}在 `slicer_overrides` 加 `enable_support`（值為 1）後重新匯出，"
+            f"或在畫面上勾「開啟支撐」。")
 
 
 def format_text(doc):
@@ -397,7 +437,7 @@ def format_text(doc):
         plate = doc["plate"]
         row("整盤時間", sr.format_duration(plate["time_s"]))
         row("整盤用料", sr.format_grams(plate["total_g"]))
-        row("支撐", "有" if plate["support_used"] else "沒有")
+        row("支撐", support_text(plate))
         for warning in plate["slicer_warnings"]:
             row("切片器警告", warning)
         turned = sorted({o["name"] for o in doc["objects"] if o["turned"]})
@@ -413,6 +453,8 @@ def format_text(doc):
         lines.append(NEXT_STEPS[doc["exit_code"]])
     else:
         lines.append("下一步：請使用者在 Bambu Studio 開啟專案檔，核對設定、排列與支撐後再列印。")
+        if doc["plate"]["support_enabled"] is not True:
+            lines.append(support_step(doc["print_requirements"].get("supports")))
         if doc["inherits"] and not doc["inherits"]["filament"]:
             lines.append("開啟時會提示「包含以下自定義的材料或印表機預設」並列出這個耗材，核對名稱後按「確認」。")
     lines.append(sr.exit_line(doc["exit_code"], EXIT_TEXT[doc["exit_code"]]))

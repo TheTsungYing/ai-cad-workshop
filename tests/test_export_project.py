@@ -231,7 +231,6 @@ class PartsTest(ExportCase):
         text = ep.format_text(doc)
         self.assertIn("繞 Z 軸轉向，不會傾倒；這次轉了 turn_x.stl", text)
         self.assertIn("整盤時間        15 分 0 秒", text)
-        self.assertIn("支撐            沒有", text)
 
     def test_step_is_meshed_finely(self):
         for given, expected in ((None, [0.01]), (0.02, [0.02, 0.01])):
@@ -252,6 +251,59 @@ class PartsTest(ExportCase):
         self.assertNoProject(self.export((self.step("x.step"), 1), converter=fails), 1, "cad 服務沒有在執行")
         self.assertNoProject(self.export((self.parts / "none.stl", 1)), 1, "找不到輸入檔")
         self.assertNoProject(self.export((self.write(self.parts / "x.3mf", ""), 1)), 1, "只接受 STEP 或 STL")
+
+    def support(self, name, **model):
+        """The report's (support_enabled, support_used), its 支撐 row and the whole text for one part."""
+        self.model(**model)
+        doc = self.export((self.stl(name), 1))
+        self.assertEqual(doc["exit_code"], 0, doc["reason"])
+        plate = json.loads((self.out / ep.REPORT_NAME).read_text(encoding="utf-8"))["plate"]
+        text = ep.format_text(doc)
+        row = next(line for line in text.splitlines() if line.startswith("  支撐 "))
+        return (plate.get("support_enabled", "missing"), plate["support_used"]), row, text
+
+    def test_support_enabled_and_used(self):
+        state, row, text = self.support("support_x.stl", slicer_overrides={"enable_support": 1})
+        self.assertEqual(state, (True, True))
+        self.assertIn("專案已開啟支撐，這一盤有切出支撐", row)
+        self.assertNotIn("slice_report.py", text)
+
+    def test_support_enabled_and_not_used(self):
+        state, row, text = self.support("ok_x.stl", slicer_overrides={"enable_support": 1})
+        self.assertEqual(state, (True, False))
+        self.assertIn("專案已開啟支撐，這一盤沒有切出支撐", row)
+        self.assertNotIn("slice_report.py", text)
+
+    def test_support_made(self):
+        # Bambu Studio writes support_used true for every slice with support turned on.
+        for used, grams, seconds, expected in ((True, 1.0, 9, True), (True, 0, 0, False), (False, None, None, False),
+                                               (True, None, 9, True), (True, None, 0, None), (None, None, 0, None)):
+            with self.subTest((used, grams, seconds)):
+                run = {"support_used": used, "support_g": grams, "support_s": seconds}
+                self.assertIs(ep.support_made(run), expected)
+
+    def test_support_not_enabled_is_not_a_verdict(self):
+        # The part needs support (support_), but nothing of it shows in a slice without support.
+        for name, supports, said, unsaid in (
+                ("allowed", "allowed", "`enable_support`", "結束碼 4"), ("none", "none", "結束碼 4", "`enable_support`"),
+                ("unset", None, "先問使用者", "結束碼 4")):
+            with self.subTest(name):
+                self.out = self.base / name
+                state, row, text = self.support("support_x.stl", print_requirements={"supports": supports})
+                self.assertEqual(state, (False, False))
+                self.assertIn("專案沒有開啟支撐", row)
+                self.assertIn("沒有檢查需不需要", row)
+                self.assertIn("slice_report.py", row)
+                self.assertIn("「需要支撐」", row)
+                self.assertIn(said, text)
+                self.assertNotIn(unsaid, text)
+                self.assertFalse([line for line in text.splitlines() if line.startswith("提醒：") and "支撐" in line])
+
+    def test_support_setting_not_readable(self):
+        state, row, _ = self.support("nokey_x.stl")
+        self.assertEqual(state, (None, False))
+        self.assertIn("無法判斷專案有沒有開啟支撐", row)
+        self.assertIn("slice_report.py", row)
 
     def test_supports_not_wanted(self):
         self.model(slicer_overrides={"enable_support": True}, print_requirements={"supports": "none"})

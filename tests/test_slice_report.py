@@ -104,6 +104,8 @@ def write_project(path):
         data["inherits_group"] = data["different_settings_to_system"] = ["", "", ""]
     if "unset" in modes:
         data["layer_height"] = "0.2"
+    if "nokey" in modes:
+        del data["enable_support"]
     if "drop" in modes:
         files.pop()
     objects = items = settings = ""
@@ -237,7 +239,7 @@ info = ('<?xml version="1.0" encoding="UTF-8"?><config><header>'
         '<object identify_id="99" name="%s" skipped="false" />%s'
         '<filament id="1" type="%s" used_m="%.2f" used_g="%.2f"/>'
         '<warning msg="not_support_traditional_timelapse" level="2" error_code ="10018003"  />'
-        '</plate></config>') % (900 + (120 if support else 0), grams, "true" if support else "false",
+        '</plate></config>') % (900 + (120 if support else 0), grams, "true" if cfg["enable_support"] == "1" else "false",  # as 2.9.2: on, not made
                                 mesh.name, skipped, cfg["filament_type"], length / 1000, grams)
 (out / "plate_1.gcode").write_text(gcode)
 with zipfile.ZipFile(out / opts["export-3mf"], "w") as sliced:
@@ -248,7 +250,7 @@ with zipfile.ZipFile(out / opts["export-3mf"], "w") as sliced:
 '''
 # First part of a mesh's name -> what the fake does wrong when it exports a project of it.
 PROJECT_MODES = ("split_ a plate of its own, off_ on no plate, out_ past the plate's edge, tilt_ taller than given, "
-                 "turn_ turned about Z, drop_ the last part left out, unset_ an override not applied, "
+                 "turn_ turned about Z, drop_ the last part left out, unset_ an override not applied, nokey_ no enable_support, "
                  "forget_ both fields blank, lose_ the list ignored on reload, empty_ -50 on reload, "
                  "crash_ dies the first time")
 
