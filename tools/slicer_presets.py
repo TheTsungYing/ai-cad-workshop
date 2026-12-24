@@ -626,6 +626,106 @@ def write_presets(choice, out_dir, dirs=None):
 
 
 # ---------------------------------------------------------------------------
+# Presets for a project file
+
+# Who a preset is, not how it prints: never listed as a change from its system preset.
+IDENTITY_KEYS = {"name", "from", "type", "inherits", "include", "version", "instantiation", "setting_id",
+                 "filament_id", "base_id", "user_id", "description", "renamed_from", "is_custom_defined",
+                 "print_settings_id", "filament_settings_id", "printer_settings_id", "different_settings_to_system",
+                 "compatible_printers", "compatible_printers_condition",
+                 "compatible_prints", "compatible_prints_condition"}
+# Settings of the project itself: Bambu Studio keeps them without listing them.
+PROJECT_KEYS = {"curr_bed_type"}
+
+
+def system_parent(kind, name, dirs):
+    """The system preset this one builds on (itself when it is one); None when saved without a parent."""
+    user = Path(dirs["config"]) / "user" if dirs.get("config") else None
+    seen = set()
+    while name:
+        if name in seen:
+            raise SettingsError(f"{kind}設定檔 {name!r} 的繼承出現循環")
+        seen.add(name)
+        path = find_preset(kind, name, dirs)
+        if user is None or user not in path.parents:
+            return name
+        name = printers.read_json(path, path.parent).get("inherits")
+    return None
+
+
+def kinds_of(key, flats, dirs):
+    """The preset kinds a setting belongs to, or an empty list when no preset names it.
+
+    The chosen presets do not name every setting: one they leave at its built-in default is looked up
+    in all the installed presets.
+    """
+    kinds = [kind for kind in KINDS if key in flats[kind]]
+    if kinds:
+        return kinds
+    word = json.dumps(key).encode()
+    for kind in KINDS:
+        for folder in search_folders(kind, dirs, include_user=False):
+            for path in folder.rglob("*.json"):
+                try:
+                    text = path.read_bytes()
+                    if word in text and key in json.loads(text.decode("utf-8-sig")):
+                        return [kind]
+                except (OSError, UnicodeError, ValueError, TypeError):
+                    continue
+    return []
+
+
+def write_project_presets(choice, out_dir, keys, dirs=None):
+    """Write the chosen presets so that a project exported with them keeps its settings when opened.
+
+    Bambu Studio reloads the system preset named by `inherits` when it opens a project and keeps only
+    the settings listed in `different_settings_to_system`. Listed here: what a saved preset changed
+    from its system preset, and `keys`, the settings overridden for this export. A preset without a
+    system preset keeps an empty `inherits` and lists `keys` only.
+
+    Returns the paths, the two fields per kind, and the keys whose kind is a guess.
+    """
+    dirs = studio_dirs() if dirs is None else dirs
+    paths = write_presets(choice, out_dir, dirs)
+    flats = {kind: json.loads(paths[kind].read_text(encoding="utf-8")) for kind in KINDS}
+    listed, unknown = {kind: [] for kind in KINDS}, []
+    parents = {kind: system_parent(kind, choice[kind], dirs) for kind in KINDS}
+    for kind in KINDS:
+        if parents[kind] and parents[kind] != choice[kind]:
+            base = flatten(kind, parents[kind], dirs)
+            listed[kind] = sorted(k for k, v in flats[kind].items() if k not in IDENTITY_KEYS and v != base.get(k))
+    for key in dict.fromkeys(keys):
+        if key in PROJECT_KEYS:
+            continue
+        kinds = kinds_of(key, flats, dirs)
+        if not kinds:
+            # Some valid settings are in no preset file; nearly all of those are print settings.
+            unknown.append(key)
+            kinds = ["filament" if key.startswith("filament_") else "process"]
+        for kind in kinds:
+            if key not in listed[kind]:
+                listed[kind].append(key)
+    for kind in KINDS:
+        flat = {**flats[kind], "from": "User", "inherits": parents[kind] or ""}
+        if listed[kind]:
+            # A list with one text: that is how the slicer reads it.
+            flat["different_settings_to_system"] = [";".join(listed[kind])]
+        paths[kind].write_text(json.dumps(flat, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"paths": paths, "inherits": {kind: parents[kind] or "" for kind in KINDS}, "listed": listed,
+            "unknown": unknown}
+
+
+def write_system_presets(choice, out_dir, dirs=None):
+    """Write the system presets behind the chosen ones: what Bambu Studio reloads when it opens a project.
+
+    A preset without a system preset is written as it is saved.
+    """
+    dirs = studio_dirs() if dirs is None else dirs
+    return write_presets({**choice, **{kind: system_parent(kind, choice[kind], dirs) or choice[kind]
+                                       for kind in KINDS}}, out_dir, dirs)
+
+
+# ---------------------------------------------------------------------------
 # Commands that change the record
 
 

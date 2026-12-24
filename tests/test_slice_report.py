@@ -5,7 +5,9 @@ result.json, plate_1.gcode and a sliced 3MF. Its behaviour is chosen by the inpu
 (ok_, support_, error_, wrong_, hang_, abs_, tilt_, crash_, dead_). crash_ dies without a result.json
 the first time it is run for a mesh, dead_ every time; plates_ spreads over two plates. Settings it does
 not take (see `refuses`) end with -2 and no result.json, as in Bambu Studio 2.9.2, or with -51. Each run
-adds a line to calls.log beside the script. The integration class runs only when a real Bambu Studio with the `Bambu Lab A1 0.4 nozzle`
+adds a line to calls.log beside the script. Without --slice it writes a project of every mesh given, and
+with --uptodate it reloads the presets given over a project and slices that, dropping what the project
+does not list as changed (see PROJECT_MODES; tests/test_export_project.py uses both). The integration class runs only when a real Bambu Studio with the `Bambu Lab A1 0.4 nozzle`
 preset is installed.
 """
 
@@ -33,11 +35,14 @@ AREA = ["0x0", "256x0", "256x256", "0x256"]
 NULLS = dict.fromkeys(("printer", "nozzle_mm", "filament", "build_volume_mm", "layer_height_mm"))
 
 FAKE_SLICER = r'''
-import json, math, os, sys, time, zipfile
+import json, math, os, re, sys, time, zipfile
 from pathlib import Path
 
 args = sys.argv[1:]
 opts, files, overrides = {}, [], {}
+UPTODATE = "--uptodate" in args
+if UPTODATE:
+    args.remove("--uptodate")
 i = 0
 while i < len(args):
     a = args[i]
@@ -73,13 +78,101 @@ if len(files) > 1 and files[0].lower().endswith(".3mf"):
     project_ids = [x for x in opts.get("skip-objects", "").split(",") if x]
 cfg.update(overrides)
 
+KIND_ORDER = ("process", "filament", "machine")
+SETTINGS, MODEL, PLATES = ("Metadata/project_settings.config", "3D/3dmodel.model", "Metadata/model_settings.config")
+
+def bare(preset):
+    skip = ("name", "from", "type", "inherits", "different_settings_to_system")
+    return {k: v for k, v in preset.items() if k not in skip}
+
+def write_project(path):
+    """What an export without --slice writes: complete settings, the two fields and the parts on plates."""
+    machine, process = (json.loads(Path(p).read_text(encoding="utf-8")) for p in opts["load-settings"].split(";"))
+    presets = {"machine": machine, "process": process,
+               "filament": json.loads(Path(opts["load-filaments"]).read_text(encoding="utf-8"))}
+    data = {}
+    for preset in presets.values():
+        data.update(bare(preset))
+    for key, value in overrides.items():
+        data[key] = [value] if isinstance(data.get(key), list) else value
+    data["inherits_group"] = [presets[k].get("inherits", "") for k in KIND_ORDER]
+    data["different_settings_to_system"] = [(presets[k].get("different_settings_to_system") or [""])[0]
+                                            for k in KIND_ORDER]
+    names = [Path(f).name for f in files]
+    modes = {n.split("_")[0] for n in names}
+    if "forget" in modes:
+        data["inherits_group"] = data["different_settings_to_system"] = ["", "", ""]
+    if "unset" in modes:
+        data["layer_height"] = "0.2"
+    if "nokey" in modes:
+        del data["enable_support"]
+    if "drop" in modes:
+        files.pop()
+    objects = items = settings = ""
+    plates = {}
+    for n, f in enumerate(files, 1):
+        mode = Path(f).stem.split("_")[0]
+        points = [line.split()[1:] for line in Path(f).read_text().splitlines() if line.strip().startswith("vertex")]
+        if mode == "tilt":
+            points = [(x, y, str(float(z) * 1.5)) for x, y, z in points]
+        vertices = "".join('<vertex x="%s" y="%s" z="%s"/>' % tuple(p) for p in points)
+        triangles = "".join('<triangle v1="%d" v2="%d" v3="%d"/>' % (i, i + 1, i + 2) for i in range(0, len(points), 3))
+        objects += ('<object id="%d" type="model"><mesh><vertices>%s</vertices><triangles>%s</triangles></mesh></object>'
+                    % (n, vertices, triangles))
+        turn = "0 1 0 -1 0 0 0 0 1" if mode == "turn" else "1 0 0 0 1 0 0 0 1"
+        items += '<item objectid="%d" transform="%s %d 100 0"/>' % (n, turn, 300 if mode == "out" else 100)
+        settings += '<object id="%d"><metadata key="name" value="%s"/></object>' % (n, Path(f).name)
+        if mode != "off":
+            plates.setdefault(n if mode == "split" else 1, []).append(n)
+    settings += "".join('<plate><metadata key="plater_id" value="%d"/>%s</plate>' % (number, "".join(
+        '<model_instance><metadata key="object_id" value="%d"/></model_instance>' % n for n in members))
+        for number, members in plates.items())
+    with zipfile.ZipFile(path, "w") as project:
+        project.writestr(SETTINGS, json.dumps(data))
+        project.writestr(MODEL, '<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/'
+                         '3dmanufacturing/core/2015/02"><resources>%s</resources><build>%s</build></model>'
+                         % (objects, items))
+        project.writestr(PLATES, '<?xml version="1.0"?><config>%s</config>' % settings)
+
+if "slice" not in opts:
+    with Path(__file__).with_name("calls.log").open("a", encoding="utf-8") as log:
+        log.write("export\n")
+    if cfg.get("brim_type") == "foo":
+        sys.exit(-2)
+    marker = Path(__file__).with_name("export.crashed")
+    if any(Path(f).stem.startswith("crash") for f in files) and not marker.exists():
+        marker.write_text("x")
+        sys.exit(7)
+    write_project(Path(opts["outputdir"]) / opts["export-3mf"])
+    Path("result.json").write_text(json.dumps({"return_code": 0, "error_string": "Success."}))
+    sys.exit(0)
+
+project_data, project_names = None, []
+if UPTODATE:
+    with zipfile.ZipFile(files[-1]) as project:
+        project_data = json.loads(project.read(SETTINGS))
+        project_names = re.findall(r'key="name" value="([^"]*)"', project.read(PLATES).decode())
+        vertices = re.findall(r'z="([^"]*)"', project.read(MODEL).decode())
+    kept = {k for text in project_data["different_settings_to_system"] for k in text.split(";")}
+    for path in opts["uptodate-settings"].split(";") + [opts["uptodate-filaments"]]:
+        for key, value in bare(json.loads(Path(path).read_text(encoding="utf-8"))).items():
+            if key not in kept or any(n.startswith("lose") for n in project_names):
+                project_data[key] = value
+    load(project_data)
+    if any(n.startswith("empty") for n in project_names):
+        Path("result.json").write_text(json.dumps({"return_code": -50, "error_string": "One of the plate is empty."}))
+        sys.exit(-50)
+
 mesh = Path(files[-1])
+if UPTODATE:
+    mesh = Path(project_names[0])  # the rest of this script reads a mesh file
+    mesh.write_text("\n".join("vertex 0 0 " + z for z in vertices))
 mode = mesh.stem.split("_")[0]
 out = Path(opts["outputdir"])
 with Path(__file__).with_name("calls.log").open("a", encoding="utf-8") as log:
     log.write(mesh.name + "\n")
 marker = mesh.with_name(mesh.name + ".crashed")
-if mode == "dead" or (mode == "crash" and not marker.exists()):
+if not UPTODATE and (mode == "dead" or (mode == "crash" and not marker.exists())):
     marker.write_text("x")
     sys.stderr.write("access violation\n")
     sys.exit(7)
@@ -132,7 +225,8 @@ times = {"Outer wall": 60.0, "Custom": 5.0}
 if support:
     times.update({"Support": 30.0, "Support interface": 3.0})
 warning = "It seems object %s has floating cantilever." % mesh.name if mode == "support" and not support else ""
-objects = [{"name": mesh.name, "bbox": {"height": height, "width": 10, "depth": 10}, "id": 5}]
+objects = [{"name": name, "bbox": {"height": height, "width": 10, "depth": 10}, "id": 5}
+           for name in project_names or [mesh.name]]
 Path("result.json").write_text(json.dumps({"return_code": 0, "error_string": "Success.", "sliced_plates": [{
     "feature_type_times": times, "objects": objects, "warning_message": warning,
     "main_predication": 600.0, "total_predication": 900.0 + (120 if support else 0),
@@ -145,13 +239,20 @@ info = ('<?xml version="1.0" encoding="UTF-8"?><config><header>'
         '<object identify_id="99" name="%s" skipped="false" />%s'
         '<filament id="1" type="%s" used_m="%.2f" used_g="%.2f"/>'
         '<warning msg="not_support_traditional_timelapse" level="2" error_code ="10018003"  />'
-        '</plate></config>') % (900 + (120 if support else 0), grams, "true" if support else "false",
+        '</plate></config>') % (900 + (120 if support else 0), grams, "true" if cfg["enable_support"] == "1" else "false",  # as 2.9.2: on, not made
                                 mesh.name, skipped, cfg["filament_type"], length / 1000, grams)
 (out / "plate_1.gcode").write_text(gcode)
 with zipfile.ZipFile(out / opts["export-3mf"], "w") as sliced:
     sliced.writestr("Metadata/slice_info.config", info)
     sliced.writestr("Metadata/plate_1.gcode", gcode)
+    if project_data is not None:
+        sliced.writestr(SETTINGS, json.dumps(project_data))
 '''
+# First part of a mesh's name -> what the fake does wrong when it exports a project of it.
+PROJECT_MODES = ("split_ a plate of its own, off_ on no plate, out_ past the plate's edge, tilt_ taller than given, "
+                 "turn_ turned about Z, drop_ the last part left out, unset_ an override not applied, nokey_ no enable_support, "
+                 "forget_ both fields blank, lose_ the list ignored on reload, empty_ -50 on reload, "
+                 "crash_ dies the first time")
 
 
 def box_triangles(size=(10, 10, 10)):
