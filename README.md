@@ -119,7 +119,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 
 - **先訪談再建模**：功能件先問幾輪用途、取用方式、承重和驗收條件，寫成 `brief.md` 讓你確認。
 - **從交付檔讀回量測**：外尺寸、配合尺寸和實體數量從匯出的 STEP 讀回比對，不是只看程式裡的數字。
-- **交付前實際切片**：有安裝 Bambu Studio 時，在背景切一次，讀回需不需要支撐、用料與預估時間。開工時說好「不可用支撐」的零件，切出來需要支撐就會告訴你，並提出改法讓你選。
+- **交付前實際切片**：有安裝 Bambu Studio 時，在背景切一次，讀回需不需要支撐、用料與預估時間。開工時說好「不可用支撐」的零件，切出來需要支撐就會告訴你，並提出改法讓你選。零件有指定填充、層高這類設定時，另外匯出設定已套好的專案檔，開啟後核對即可（`tools/export_project.py`，見[匯出專案](docs/setup.md#匯出專案)）。
 - **網格有破邊會擋下來**：模型本身有效、切片也通過，轉成網格後仍可能有破邊。交付前會檢查，有破邊就指出位置，修好才交付。
 - **擺法有數字可比**：新的功能件會把幾種擺法各切一次，列出支撐、用料與時間的差別並給建議，由你選（`tools/compare_orientations.py`，見[擺向比較](docs/setup.md#擺向比較)）。
 - **改版有憑據**：修改已交付的零件時，工具比對前後兩版的形狀，列出哪些區域變了、變了多少；「其他地方沒變」要有比對結果為證（`tools/compare_shapes.py`，見[前後版形狀比對](docs/setup.md#前後版形狀比對)）。
@@ -168,6 +168,7 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
 | 比對前後兩版形狀的工具 | `tools/compare_shapes.py` |
 | 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
+| 匯出帶著切片設定的 Bambu Studio 專案的工具 | `tools/export_project.py` |
 | 比較幾種列印擺法的工具 | `tools/compare_orientations.py` |
 | 檢查版本資料夾、標示作廢版本、歸檔交付後補充的工具 | `tools/releases.py` |
 | 其他工具共用的檔案雜湊函式 | `tools/file_record.py` |
