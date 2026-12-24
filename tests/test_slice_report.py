@@ -3,12 +3,14 @@
 The unit tests need no Bambu Studio: a fake slicer script reads the argv it is given and writes canned
 result.json, plate_1.gcode and a sliced 3MF. Its behaviour is chosen by the input mesh's name prefix
 (ok_, support_, error_, wrong_, hang_, abs_, tilt_, crash_, dead_). crash_ dies without a result.json
-the first time it is run for a mesh, dead_ every time. Each run adds a line to calls.log beside the
-script. The integration class runs only when a real Bambu Studio with the `Bambu Lab A1 0.4 nozzle`
+the first time it is run for a mesh, dead_ every time; plates_ spreads over two plates. Settings it does
+not take (see `refuses`) end with -2 and no result.json, as in Bambu Studio 2.9.2, or with -51. Each run
+adds a line to calls.log beside the script. The integration class runs only when a real Bambu Studio with the `Bambu Lab A1 0.4 nozzle`
 preset is installed.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -81,6 +83,16 @@ if mode == "dead" or (mode == "crash" and not marker.exists()):
     marker.write_text("x")
     sys.stderr.write("access violation\n")
     sys.exit(7)
+refuses = (float(cfg.get("sparse_infill_density", "15%").rstrip("%")) >= 100
+           and cfg.get("sparse_infill_pattern", "grid") != "zig-zag") or cfg.get("brim_type") == "foo"
+if refuses:
+    sys.exit(-2)
+if float(cfg["layer_height"]) > 0.32:
+    Path("result.json").write_text(json.dumps({"return_code": -51, "error_string": "Incorrect slicing parameters."}))
+    sys.exit(-51)
+if "wall_loops" in cfg:
+    cfg["wall_loops"] = str(int(float(cfg["wall_loops"])))
+cfg.pop("not_echoed", None)
 if mode == "hang":
     time.sleep(60)
 if mode == "error":
@@ -124,7 +136,7 @@ objects = [{"name": mesh.name, "bbox": {"height": height, "width": 10, "depth": 
 Path("result.json").write_text(json.dumps({"return_code": 0, "error_string": "Success.", "sliced_plates": [{
     "feature_type_times": times, "objects": objects, "warning_message": warning,
     "main_predication": 600.0, "total_predication": 900.0 + (120 if support else 0),
-    "filaments": [{"id": 1, "total_used_g": grams}]}]}))
+    "filaments": [{"id": 1, "total_used_g": grams}]}] * (2 if mode == "plates" else 1)}))
 skipped = "".join('<object identify_id="%s" name="old.stl" skipped="true" />' % x for x in project_ids)
 info = ('<?xml version="1.0" encoding="UTF-8"?><config><header>'
         '<header_item key="X-BBL-Client-Version" value="02.09.01.70"/></header><plate>'
@@ -992,6 +1004,162 @@ class RetryTest(Workshop):
         doc = self.report(self.stl("hang_x.stl"), timeout=1)
         self.assertEqual(doc["parts"][0]["runs"]["configured"]["attempts"], 1)
         self.assertEqual(self.slicer_calls(), ["hang_x.stl"])
+
+
+class RefusedSettingsTest(Workshop):
+    """Settings the slicer does not take: said so, not retried, and the refused ones are named."""
+
+    def refused(self, mesh="ok_x.stl", **overrides):
+        self.model(slicer_overrides=overrides)
+        doc = self.report(self.stl(mesh))
+        return doc, doc["parts"][0]
+
+    def test_refusal_is_not_a_crash_and_lists_every_override(self):
+        doc, part = self.refused(brim_type="foo", wall_loops=3)
+        run = part["runs"]["configured"]
+        self.assertEqual((part["status"], doc["exit_code"], run["attempts"], run["refused"]), ("failed", 1, 1, True))
+        self.assertIn("不接受這次的設定（結束碼 -2）", part["reason"])
+        for text in ("brim_type=foo［模型覆寫］", "wall_loops=3［模型覆寫］", "curr_bed_type=Textured PEI Plate［原廠預設］"):
+            self.assertIn(text, part["reason"])
+        self.assertNotIn("異常結束", part["reason"])
+        self.assertEqual(self.slicer_calls().count("ok_x.stl"), 1)
+        self.assertEqual(part["refused_overrides"], ["brim_type"])
+        self.assertEqual(len(doc["next_steps"]), 1)
+        self.assertIn("slicer_overrides", doc["next_steps"][0])
+
+    def test_valid_combination_is_not_blamed(self):
+        # In any order: solid infill is refused until the pattern is there too.
+        for order in (("sparse_infill_density", "sparse_infill_pattern", "brim_type"),
+                      ("brim_type", "sparse_infill_density", "sparse_infill_pattern")):
+            with self.subTest(order[0]):
+                values = {"sparse_infill_density": "100%", "sparse_infill_pattern": "zig-zag", "brim_type": "foo"}
+                _, part = self.refused(**{key: values[key] for key in order})
+                self.assertEqual(part["refused_overrides"], ["brim_type"])
+                self.assertNotIn(sr.SOLID_INFILL_HINT, part["reason"])
+
+    def test_solid_infill_without_a_pattern_gets_the_way_out(self):
+        _, part = self.refused(sparse_infill_density="100%", brim_type="foo")
+        self.assertEqual(part["refused_overrides"], ["sparse_infill_density", "brim_type"])
+        self.assertIn(sr.SOLID_INFILL_HINT, part["reason"])
+        _, part = self.refused(sparse_infill_density="100%", sparse_infill_pattern="grid")
+        self.assertNotIn(sr.SOLID_INFILL_HINT, part["reason"])
+
+    def test_refused_preset_is_not_blamed_on_the_overrides(self):
+        self.preset("process", A1_PROCESS, layer_height="0.2", enable_support="0", brim_type="foo")
+        _, part = self.refused(wall_loops=3)
+        self.assertEqual(part["refused_overrides"], [])
+        self.assertIn("不加任何覆寫也被拒絕", part["reason"])
+        # Without any override there is no list to print.
+        self.preset("machine", "Bambu Lab A1", type="machine_model")
+        _, part = self.refused()
+        self.assertIn("設定檔本身被拒絕", part["reason"])
+        self.assertNotIn("本次的覆寫", part["reason"])
+
+    def test_two_parts_are_diagnosed_once(self):
+        self.model(slicer_overrides={"brim_type": "foo"})
+        doc = self.report(self.stl("ok_a.stl"), self.stl("ok_b.stl"))
+        self.assertEqual([p["refused_overrides"] for p in doc["parts"]], [["brim_type"]] * 2)
+        # One bare try, one per override, and the refused one again after the bed type was kept.
+        self.assertEqual(self.slicer_calls().count("settings-probe.stl"), 4)
+
+    def test_bad_parameters_list_the_overrides(self):
+        _, part = self.refused(layer_height=0.9)
+        self.assertEqual(part["runs"]["configured"]["return_code"], -51)
+        self.assertIn("Incorrect slicing parameters。本次的覆寫：layer_height=0.9［模型覆寫］", part["reason"])
+        self.assertNotIn("settings-probe.stl", self.slicer_calls())
+
+    def test_a_try_without_a_verdict_is_neither_taken_nor_refused(self):
+        real, state = sr.run_slicer, {}
+
+        def slicer(command, args, folder, timeout):
+            if "settings-probe" in str(folder):
+                state["tries"] = state.get("tries", 0) + 1
+                if state["tries"] in state["bad"]:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    (Path(folder) / "result.json").unlink(missing_ok=True)
+                    return {"argv": args, "folder": str(folder), "timed_out": state["timeout"], "error": None,
+                            "exit_code": None if state["timeout"] else 7}
+            return real(command, args, folder, timeout)
+
+        # The second try is brim_type alone: read as taken, it would put the blame on every other override.
+        for bad, timeout, refused in (((2,), False, ["brim_type"]), ((2, 3), False, []), ((2,), True, [])):
+            with self.subTest(bad=bad, timeout=timeout), mock.patch.object(sr, "run_slicer", slicer):
+                state.clear()
+                state.update(bad=bad, timeout=timeout)
+                _, part = self.refused(brim_type="foo", wall_loops=3)
+                self.assertEqual(part["refused_overrides"], refused)
+                self.assertEqual("無法逐項診斷" in part["reason"], not refused)
+
+    def test_the_diagnosis_leaves_a_part_of_the_same_name_alone(self):
+        self.model(slicer_overrides={"brim_type": "foo"})
+        doc = self.report(self.stl("settings-probe.stl"))
+        self.assertEqual(doc["parts"][0]["refused_overrides"], ["brim_type"])
+        self.assertTrue(Path(doc["parts"][0]["runs"]["configured"]["folder"]).is_dir())
+        self.assertFalse(list(self.base.rglob("runs/settings-probe/probe.gcode.3mf")))
+
+    def test_the_probe_is_a_closed_cube_facing_out(self):
+        measured = sr.measure_mesh.measure(sr.probe_mesh(self.base / "probe.stl"))
+        self.assertEqual((measured["watertight"], measured["normals"], measured["volume_mm3"]), (True, "outward", 1000))
+
+    def test_an_unreadable_file_fails_alone(self):
+        self.model()
+        real = sr.file_record.describe
+
+        def describe(path):
+            if Path(path).name == "ok_a.stl":
+                raise PermissionError("locked")
+            return real(path)
+        with mock.patch.object(sr.file_record, "describe", describe):
+            doc = self.report(self.stl("ok_a.stl"), self.stl("ok_b.stl"))
+        self.assertEqual([p["status"] for p in doc["parts"]], ["failed", "ok"])
+        self.assertIn("無法讀取輸入檔", doc["parts"][0]["reason"])
+
+    def test_missing_file_code_is_not_a_refusal(self):
+        for code, refused, died in ((-2, True, False), (254, True, False), (-3, False, True), (7, False, True)):
+            with self.subTest(code):
+                outcome = {"argv": [], "folder": str(self.base), "exit_code": code, "timed_out": False, "error": None}
+                self.assertEqual(sr.read_run(outcome, "x.3mf")["refused"], refused)
+                self.assertEqual(sr.crashed(outcome), died)
+
+
+class ReadBackTest(Workshop):
+    def test_every_override_is_compared_with_the_gcode(self):
+        self.model(slicer_overrides={"wall_loops": 2.5, "fan_max_speed": 60, "not_echoed": 1})
+        doc = self.report(self.stl("ok_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"]), ("ok", 0))  # reminders, not a verdict
+        self.assertEqual([w for w in part["warnings"] if "覆寫" in w], [
+            "覆寫 wall_loops=2.5 沒有照設定生效：G-code 裡是 2",
+            "覆寫 not_echoed=1 未回讀：G-code 沒有這個設定，無法確認是否生效"])
+        rows = {row["key"]: row["value"] for row in part["settings_read_back"]}
+        self.assertEqual((rows["wall_loops"], rows["fan_max_speed"], rows["not_echoed"]), ("2", "60", None))
+
+    def test_the_same_value_in_another_form_is_no_difference(self):
+        for wanted, have in (("60", "60.0"), ("30%", "30"), ("3", "3.0,3.0"), ("PLA", '"PLA";"PLA"'), ("1", "true"),
+                             ("Textured PEI Plate", "Textured PEI Plate")):
+            self.assertTrue(sr.same_setting(wanted, have), (wanted, have))
+        for wanted, have in (("2.5", "2"), ("grid", "gyroid"), ("1", ""), ("0.2", "0.20001")):
+            self.assertFalse(sr.same_setting(wanted, have), (wanted, have))
+
+    def test_more_than_one_plate_is_not_counted(self):
+        doc = self.report(self.stl("plates_x.stl"))
+        part = doc["parts"][0]
+        self.assertEqual((part["status"], doc["exit_code"], part["plates"]), ("untrusted", 1, 2))
+        self.assertIn("切成 2 盤", part["reason"])
+        self.assertNotIn("設定與預期不同", part["reason"])
+        self.assertEqual(len(doc["next_steps"]), 1)
+        self.assertIn("只含第一盤，不採計", doc["next_steps"][0])
+
+    def test_times_of_several_parts_do_not_add_up(self):
+        self.assertIn(sr.SEVERAL_PARTS_TIME, sr.format_text(self.report(self.stl("ok_a.stl"), self.stl("ok_b.stl"))))
+        self.assertNotIn(sr.SEVERAL_PARTS_TIME, sr.format_text(self.report(self.stl("ok_a.stl"))))
+
+    def test_the_report_names_the_file_it_is_about(self):
+        mesh = self.stl("ok_a.stl")
+        parts = self.report(mesh, self.parts / "missing.stl")["parts"]
+        self.assertEqual(parts[0]["input_file"], {"name": "ok_a.stl", "bytes": mesh.stat().st_size,
+                                                  "sha256": hashlib.sha256(mesh.read_bytes()).hexdigest()})
+        self.assertIsNone(parts[1]["input_file"])
 
 
 class BusyOutputTest(Workshop):

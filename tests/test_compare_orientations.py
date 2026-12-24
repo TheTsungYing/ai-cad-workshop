@@ -114,6 +114,11 @@ class Workshop(base.Workshop):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = co.main([str(a) for a in argv], root=self.root, **kwargs)
+        if "--json" in argv:
+            json.loads(out.getvalue())
+        else:
+            last = (out.getvalue().strip() or err.getvalue().strip()).splitlines()[-1]
+            self.assertTrue(last.startswith(f"結束碼 {code}："), last)
         return code, out.getvalue(), err.getvalue()
 
     def rows(self, doc):

@@ -12,7 +12,9 @@ the one that is sliced and, for a STEP, a second one converted at 0.01 mm. A mes
 usually means a zero-thickness sliver in the geometry; it is still sliced, and the exit code is 5.
 The settings come from the model's saved Bambu Studio project when there is one, otherwise from
 slicer_presets.py. When the settings have supports off, a second slice with supports on answers
-whether the part needs them. A slicer process that dies without a result is run once more. When
+whether the part needs them. A slicer process that dies without a result is run once more; one that
+refuses the settings is not: the overrides are then added one at a time on a small cube to name the
+refused ones. Every override is read back from the G-code, with a reminder when the value differs. When
 model.json has print_requirements (supports, max_time_min, max_filament_g, orientation), each sliced
 part is judged against them; otherwise only numbers are reported. It writes slice-report.json and
 prints a summary, what to do about every result that is not ok, and a last line with the exit code.
@@ -37,8 +39,9 @@ import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
 if __package__:
-    from . import measure_mesh, print_checks, print_settings, printers, releases, slicer_presets
+    from . import file_record, measure_mesh, print_checks, print_settings, printers, releases, slicer_presets
 else:
+    import file_record
     import measure_mesh
     import print_checks
     import print_settings
@@ -56,7 +59,7 @@ REQUIREMENTS_NOT_MET = 4
 MESH_NOT_CLOSED = 5
 EXIT_TEXT = {
     0: "切片完成，沒有需要處理的結果（標示「未檢查」「未判定」的項目除外）",
-    1: "有零件切片失敗，或切出來的設定與預期不同",
+    1: "有零件切片失敗，或切出來的結果不採計",
     3: "沒有切片",
     REQUIREMENTS_NOT_MET: "切片完成，但不符合列印要求",
     MESH_NOT_CLOSED: "網格不封閉，優先於其他結束碼",
@@ -68,6 +71,14 @@ FINE_CHECK_TOLERANCE_MM = 0.01
 MESH_OPEN_WARNING = "網格不封閉，切片數字僅供參考"
 MESH_NOT_CHECKED = "沒有檢查網格是否封閉"
 CLEAR_TRIES, CLEAR_WAIT_S = 3, 0.3
+# Bambu Studio ends with -2 and writes no result.json when a setting or a combination of settings is
+# not valid; Linux and macOS report the same code as 254. A missing mesh or preset file is -3.
+REFUSED_CODES = (-2, 254)
+BAD_PARAMETERS = -51  # "incorrect slicing parameters", reported in result.json
+PROBE_SIZE_MM = 10
+SUPPORT_CHECK = "檢查支撐"
+SOLID_INFILL_HINT = ("100% 填充要同時指定可用的圖樣：在 slicer_overrides 加 \"sparse_infill_pattern\": \"zig-zag\"")
+SEVERAL_PARTS_TIME = "各件時間是單獨印的估計，不能相加；整盤時間要排盤後另切。"
 REQUIREMENT_KEYS = ("supports", "max_time_min", "max_filament_g", "orientation")
 SUPPORT_CHOICES = ("none", "allowed")
 REQUIREMENT_LABELS = {"supports": "支撐", "max_time_min": "時間上限", "max_filament_g": "用料上限"}
@@ -255,6 +266,34 @@ def default_bed_type(printer_model, dirs):
     return None
 
 
+def overrides_text(overrides):
+    return "、".join(f"{o['key']}={o['value']}［{o['source']}］" for o in overrides)
+
+
+def same_setting(wanted, have):
+    """Whether a G-code value is the one asked for: first value only, as numbers when both are."""
+    wanted, have = first(wanted), first(have)
+    a, b = number(wanted), number(have)
+    if a is not None and b is not None:
+        return abs(a - b) < 1e-6
+    switch = {"true": "1", "false": "0"}
+    a, b = ((text or "").casefold() for text in (wanted, have))
+    return switch.get(a, a) == switch.get(b, b)
+
+
+def override_warnings(settings, overrides):
+    """What the G-code says about each override: a reminder when it differs or is not there."""
+    notes = []
+    for o in overrides:
+        have = settings.get(o["key"])
+        if have is None:
+            notes.append(f"覆寫 {o['key']}={o['value']} 未回讀：G-code 沒有這個設定，無法確認是否生效")
+        elif not same_setting(o["value"], have):
+            shown = have if len(have) <= 60 else have[:59] + "…"
+            notes.append(f"覆寫 {o['key']}={o['value']} 沒有照設定生效：G-code 裡是 {shown or '空的'}")
+    return notes
+
+
 def layer_height_override(settings, model_json, root, current, overrides):
     """The workshop's layer_height_mm, when set and different from the preset or project value."""
     wanted = settings["effective"].get("layer_height_mm")
@@ -334,7 +373,7 @@ def parse_slice_info(data):
     """Metadata/slice_info.config of a sliced 3MF."""
     root = ET.fromstring(data)
     info = {"version": None, "prediction_s": None, "weight_g": None, "support_used": None,
-            "filaments": [], "warnings": [], "objects": []}
+            "filaments": [], "warnings": [], "objects": [], "plates": len(root.findall("plate"))}
     for item in root.iter("header_item"):
         if item.get("key") == "X-BBL-Client-Version":
             info["version"] = item.get("value")
@@ -366,6 +405,7 @@ def parse_result(data):
     message = plate.get("warning_message")
     return {"return_code": data.get("return_code"), "error_string": data.get("error_string"),
             "warning_message": message if isinstance(message, str) and message.strip() else None,
+            "plates": len(plates),
             "feature_times_s": plate.get("feature_type_times") or {},
             "objects": plate.get("objects") or [],
             "main_prediction_s": number(plate.get("main_predication")),
@@ -475,7 +515,7 @@ def read_run(outcome, export_name):
            "time_s": None, "model_time_s": None, "total_g": None, "total_m": None, "support_used": None,
            "support_g": None, "support_s": None, "features": {}, "extrusion_note": None,
            "slicer_warnings": [], "part_warnings": [], "objects": [], "settings": {}, "sliced_3mf": None,
-           "attempts": 1, "first_failure": None}
+           "attempts": 1, "first_failure": None, "refused": False, "plates": None}
     if outcome["error"]:
         run["error"] = outcome["error"]
         return run
@@ -496,6 +536,9 @@ def read_run(outcome, export_name):
             run["slicer_warnings"].append(result["warning_message"])
             run["part_warnings"].append(result["warning_message"])
     code = run["return_code"] if run["return_code"] is not None else outcome["exit_code"]
+    if code in REFUSED_CODES:
+        run.update(refused=True, error=f"{APP} 不接受這次的設定（結束碼 {REFUSED_CODES[0]}）")
+        return run
     if code not in (0, None):
         detail = f"：{run['error_string']}" if run["error_string"] else ""
         run["error"] = f"{APP} 回報錯誤碼 {code}{detail}"
@@ -527,6 +570,7 @@ def read_run(outcome, export_name):
     run["settings"] = settings
     run["app_version"] = info["version"] or gcode["header"].get("version")
     run["support_used"] = info["support_used"]
+    run["plates"] = max(info["plates"], (result or {}).get("plates") or 0)
     run["time_s"] = info["prediction_s"] or (result or {}).get("total_prediction_s") or gcode["header"].get("total_time_s")
     run["model_time_s"] = gcode["header"].get("model_time_s") or (result or {}).get("main_prediction_s")
     run["total_g"] = info["weight_g"]
@@ -566,9 +610,10 @@ def crashed(outcome):
     """The slicer process died without a verdict: a nonzero exit code and no result.json.
 
     An error the slicer reports itself (result.json with a return_code, such as -100) repeats on
-    every run, and so does a timeout: neither counts.
+    every run, and so do refused settings and a timeout: none of these counts.
     """
-    return (outcome["error"] is None and not outcome["timed_out"] and outcome["exit_code"] not in (0, None)
+    return (outcome["error"] is None and not outcome["timed_out"]
+            and outcome["exit_code"] not in (0, None, *REFUSED_CODES)
             and not (Path(outcome["folder"]) / "result.json").is_file())
 
 
@@ -593,6 +638,80 @@ def slice_run(command, args, folder, timeout, export_name):
         elif not run["ok"]:
             run["error"] = f"{run['error']}（第一次執行時 {APP} 異常結束，結束碼 {first['exit_code']}）"
     return run
+
+
+def probe_mesh(path):
+    """A small cube to try settings on: whether they are valid does not depend on the part."""
+    s = PROBE_SIZE_MM
+    corners = [(x, y, z) for x in (0, s) for y in (0, s) for z in (0, s)]
+    faces = ((0, 3, 2), (0, 1, 3), (4, 7, 5), (4, 6, 7), (0, 5, 1), (0, 4, 5),
+             (2, 7, 6), (2, 3, 7), (0, 6, 4), (0, 2, 6), (1, 7, 3), (1, 5, 7))
+    lines = ["solid probe"]
+    for face in faces:
+        lines += ["facet normal 0 0 0", "outer loop", *("vertex %d %d %d" % corners[i] for i in face),
+                  "endloop", "endfacet"]
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join([*lines, "endsolid probe"]) + "\n", encoding="ascii")
+    return path
+
+
+def find_refused(overrides, attempt):
+    """Which overrides the slicer refuses: {"presets": bool, "overrides": [...]}, or None when unknown.
+
+    `attempt(overrides)` is True when the slicer takes them, False when it refuses them and None when
+    it could not be run. An override is kept as soon as it is taken together with those kept so far,
+    and a refused one is tried again after each round that kept something: 100% infill is refused
+    alone but valid with the zig-zag pattern, so trying each on its own would blame it wrongly.
+    """
+    bare = attempt([])
+    if bare is None:
+        return None
+    if not bare:
+        return {"presets": True, "overrides": []}
+    kept, left, progress = [], list(overrides), True
+    while left and progress:
+        progress = False
+        for o in list(left):
+            taken = attempt([*kept, o])
+            if taken is None:
+                return None
+            if taken:
+                kept.append(o)
+                left.remove(o)
+                progress = True
+    return {"presets": False, "overrides": left}
+
+
+def explain_refusal(run, overrides, diagnose):
+    """Add what was asked for, and which of it was refused, to the error of a run; returns the refused keys."""
+    if run["return_code"] == BAD_PARAMETERS:
+        run["error"] = run["error"].rstrip(" .。") + (
+            "。本次的覆寫：" + overrides_text(overrides) if overrides else "。本次沒有覆寫：是設定檔本身的參數不合")
+        return []
+    if not run["refused"]:
+        return []
+    if not overrides:
+        run["error"] += "。本次沒有覆寫：是設定檔本身被拒絕"
+        return []
+    run["error"] += f"。本次的覆寫：{overrides_text(overrides)}"
+    found = diagnose(overrides)
+    if found is None:
+        run["error"] += "。無法逐項診斷是哪一項"
+        return []
+    if found["presets"]:
+        run["error"] += "。不加任何覆寫也被拒絕：是設定檔本身的問題，和覆寫無關"
+        return []
+    refused = found["overrides"]
+    if not refused:
+        run["error"] += "。逐項加入時都被接受，找不出是哪一項"
+        return []
+    run["error"] += ("。逐項加入後，被拒絕的是 " + "、".join(f"{o['key']}={o['value']}" for o in refused)
+                     + "（值不合法，或不能和其他設定併用）")
+    solid = any(o["key"] == "sparse_infill_density" and (number(o["value"]) or 0) >= 100 for o in refused)
+    if solid and not any(o["key"] == "sparse_infill_pattern" for o in overrides):
+        run["error"] += "。" + SOLID_INFILL_HINT
+    return [o["key"] for o in refused]
 
 
 def retry_note(kind, run):
@@ -758,6 +877,10 @@ def prepare_mesh(part, output, tolerance, converter):
 
     if not path.is_file():
         return no_mesh(f"找不到輸入檔 {path}")
+    try:
+        part["input_file"] = file_record.describe(path)
+    except OSError as error:
+        return no_mesh(f"無法讀取輸入檔：{error}")
     if suffix not in (".step", ".stp", ".stl", ".3mf"):
         return no_mesh(f"只接受 STEP、STL 或 3MF，不是 {path.suffix or '沒有副檔名'}")
     mesh, step = path, None
@@ -806,9 +929,9 @@ def unique_stem(path, used):
 
 
 def new_part(given, path):
-    return {"input": given, "input_path": str(path), "mesh": None, "status": None, "reason": None,
+    return {"input": given, "input_path": str(path), "input_file": None, "mesh": None, "status": None, "reason": None,
             "summary": None, "runs": {"configured": None, "supported": None}, "settings_read_back": [],
-            "trust_issues": [], "warnings": [], "slice_check_3mf": None,
+            "trust_issues": [], "refused_overrides": [], "plates": None, "warnings": [], "slice_check_3mf": None,
             "mesh_error": None, "mesh_checks": [], "mesh_closed": None}
 
 
@@ -954,14 +1077,44 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
         overrides = overrides + [layer]
     doc["overrides"] = overrides
 
+    diagnosed = {}
+
+    def diagnose(tried):
+        """find_refused() for this report's presets, once per set of overrides."""
+        key = tuple(o["arg"] for o in tried)
+        if key not in diagnosed:
+            # Beside runs/, not in it: runs/ has a folder per part, named after the part's file.
+            folder, mesh = output / "settings-probe" / "run", output / "settings-probe" / "settings-probe.stl"
+
+            def attempt(some):
+                args = slice_args(base_args, some, folder, "probe.gcode.3mf", [*lead_files, str(mesh)])
+                outcome = run_slicer(command, args, folder, timeout)
+                if crashed(outcome):
+                    outcome = run_slicer(command, args, folder, timeout)
+                if outcome["error"] or outcome["timed_out"] or crashed(outcome):
+                    return None  # no verdict on these settings: neither taken nor refused
+                return not read_run(outcome, "probe.gcode.3mf")["refused"]
+
+            try:
+                probe_mesh(mesh)
+                diagnosed[key] = find_refused(tried, attempt)
+            except OSError:
+                diagnosed[key] = None
+        return diagnosed[key]
+
     for part in parts:
         slice_part(part, doc, command, base_args, lead_files, overrides, expected, flats, sources, book,
-                   output, timeout)
+                   output, timeout, diagnose)
     return finish(doc, output)
 
 
+def slice_args(base_args, overrides, folder, export_name, files):
+    return [*base_args, *(o["arg"] for o in overrides), "--arrange", "1", "--slice", "0",
+            "--outputdir", str(folder), "--export-3mf", export_name, *files]
+
+
 def slice_part(part, doc, command, base_args, lead_files, overrides, expected, flats, sources, book,
-               output, timeout):
+               output, timeout, diagnose):
     part.update(material=doc["material"], material_source=doc["material_source"], overrides=doc["overrides"])
     if part["mesh_error"]:
         part.update(status="failed", reason=part["mesh_error"])
@@ -974,15 +1127,14 @@ def slice_part(part, doc, command, base_args, lead_files, overrides, expected, f
     # Project route: the project first, the new mesh second (the reverse order returns -4).
     files = [*lead_files, str(mesh)]
 
-    def args_for(extra):
-        return [*base_args, *(o["arg"] for o in overrides), *extra, "--arrange", "1", "--slice", "0",
-                "--outputdir", str(folder_of(extra)), "--export-3mf", export_name, *files]
+    def sliced_with(kind, used):
+        folder = output / "runs" / part["stem"] / kind
+        run = slice_run(command, slice_args(base_args, used, folder, export_name, files), folder, timeout, export_name)
+        part["refused_overrides"] += explain_refusal(run, used, diagnose)
+        part["runs"][kind] = run
+        return run
 
-    def folder_of(extra):
-        return output / "runs" / part["stem"] / ("supported" if extra else "configured")
-
-    configured = slice_run(command, args_for([]), folder_of([]), timeout, export_name)
-    part["runs"]["configured"] = configured
+    configured = sliced_with("configured", overrides)
     if not configured["ok"]:
         part.update(status="failed", reason=configured["error"])
         return
@@ -1000,16 +1152,17 @@ def slice_part(part, doc, command, base_args, lead_files, overrides, expected, f
 
     supported = None
     if first(configured["settings"].get("enable_support")) not in ("1", "true"):
-        extra = ["--enable-support=1"]
-        supported = slice_run(command, args_for(extra), folder_of(extra), timeout, export_name)
-        part["runs"]["supported"] = supported
+        supported = sliced_with("supported", [*overrides, override("enable_support", 1, SUPPORT_CHECK)])
         if retry_note("supported", supported):
             part["warnings"].append(retry_note("supported", supported))
 
     issues = trust_issues(configured, expected, book)
     if supported and supported["ok"]:
         issues += [f"開支撐那次：{i}" for i in trust_issues(supported, expected, book)]
-    part["trust_issues"] = issues
+    part["plates"] = max(run["plates"] or 0 for run in (configured, supported) if run)
+    several = ([f"切成 {part['plates']} 盤，只讀了第一盤：時間與用料少報，不採計"] if part["plates"] > 1 else [])
+    part["trust_issues"] = issues + several
+    part["warnings"].extend(override_warnings(configured["settings"], overrides))
 
     if mesh_height is not None:
         height = object_height(configured, mesh.name)
@@ -1022,8 +1175,9 @@ def slice_part(part, doc, command, base_args, lead_files, overrides, expected, f
     part["summary"] = summarize(configured, supported, doc)
     if supported is not None and not supported["ok"]:
         part.update(status="failed", reason=f"開支撐的切片失敗：{supported['error']}")
-    elif issues:
-        part.update(status="untrusted", reason="切片完成，但回讀的設定與預期不同：" + "；".join(issues))
+    elif issues or several:
+        reasons = several + (["回讀的設定與預期不同：" + "；".join(issues)] if issues else [])
+        part.update(status="untrusted", reason="切片完成，但" + "；".join(reasons))
     else:
         part.update(status="ok")
 
@@ -1031,8 +1185,8 @@ def slice_part(part, doc, command, base_args, lead_files, overrides, expected, f
 def read_back(settings, doc, flats, sources, overrides):
     overridden = {o["key"]: o["source"] for o in overrides}
     rows = []
-    for key in READ_BACK_KEYS:
-        if key not in settings:
+    for key in dict.fromkeys((*READ_BACK_KEYS, *overridden)):
+        if key not in settings and key not in overridden:
             continue
         if key in overridden:
             source = overridden[key]
@@ -1042,7 +1196,8 @@ def read_back(settings, doc, flats, sources, overrides):
             kind = PRESET_KIND.get(key) or next(
                 (k for k in ("filament", "process", "machine") if key in flats.get(k, {})), None)
             source = sources.get(kind) if kind else None
-        rows.append({"key": key, "value": settings[key], "source": source})
+        # None: an override the G-code does not mention, so nothing was read back.
+        rows.append({"key": key, "value": settings.get(key), "source": source})
     return rows
 
 
@@ -1197,10 +1352,20 @@ def next_steps(doc):
     if unread:
         steps.append(f"輸入檔無法使用（{'、'.join(Path(p['input']).name for p in unread)}），網格也沒有檢查："
                      f"先排除上面列的原因再重跑。仍然無法排除時，{pending}。")
-    if any(p["status"] == "failed" and not p["mesh_error"] for p in doc["parts"]):
+    refused = [p for p in doc["parts"] if p["status"] == "failed" and any(
+        run and (run["refused"] or run["return_code"] == BAD_PARAMETERS) for run in p["runs"].values())]
+    if refused:
+        steps.append(f"{APP} 不接受切片設定（{'、'.join(Path(p['input']).name for p in refused)}）："
+                     f"依上面列的項目修正 model.json 的 slicer_overrides 或設定檔再重跑，原樣重跑結果相同。仍然無法排除時，{pending}。")
+    if any(p["status"] == "failed" and not p["mesh_error"] and p not in refused for p in doc["parts"]):
         steps.append(f"切片失敗：能排除的原因（例如檔案或資料夾被占用）先排除再重跑。仍然失敗時，{pending}。")
-    if named("untrusted"):
-        steps.append(f"切出來的設定與預期不同（{named('untrusted')}）：這些零件的支撐、用料與時間數字不採計；{pending}。")
+    plates = [p for p in doc["parts"] if p["status"] == "untrusted" and (p["plates"] or 0) > 1]
+    if plates:
+        steps.append(f"切成不只一盤（{'、'.join(Path(p['input']).name for p in plates)}）：數字只含第一盤，不採計。"
+                     f"一個列印件給一個檔案、放得進一盤再重跑；仍然如此時，{pending}。")
+    others = "、".join(Path(p["input"]).name for p in doc["parts"] if p["status"] == "untrusted" and p not in plates)
+    if others:
+        steps.append(f"切出來的設定與預期不同（{others}）：這些零件的支撐、用料與時間數字不採計；{pending}。")
     if named("skipped") and not doc["project_choices"]:
         steps.append(f"沒有切片：{pending}。")
     return steps
@@ -1286,7 +1451,7 @@ def format_text(doc, other_material=None):
             row("切片器警告", "；".join(summary["slicer_warnings"]) or "無")
             row("設定", summary["settings"])
             if doc["overrides"]:
-                row("覆寫", "、".join(f"{o['key']}={o['value']}［{o['source']}］" for o in doc["overrides"]))
+                row("覆寫", overrides_text(doc["overrides"]))
             if doc["material"]:
                 other = f"改用 {other_material} " if other_material else "改用其他材料時，"
                 lines.append(f"    以 {doc['material']} 計算。{other}時間與用料會略有不同。")
@@ -1304,6 +1469,8 @@ def format_text(doc, other_material=None):
                 lines.append("      " + pad("擺向", 14) + part["orientation"])
         for message in part["warnings"]:
             lines.append(f"    提醒：{message}")
+    if sum(1 for part in doc["parts"] if part.get("summary")) > 1:
+        lines.append(SEVERAL_PARTS_TIME)
     if doc.get("print_requirements") is None:
         lines.append("列印要求：未設定，只列數字。")
     lines.extend("提醒：" + message for message in doc["warnings"])
