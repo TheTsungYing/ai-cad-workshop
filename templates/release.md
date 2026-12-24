@@ -73,7 +73,7 @@
 
 ## 可印性檢查
 
-`cad model dfm <文件 ID> --process printing --technology fdm`（改寫成實際執行的完整命令與參數；留下的警告與 `NOT CHECKED` 項目逐項列出）
+`cad step dfm <受驗檔> --process printing --technology fdm`（改寫成實際執行的完整命令與參數）。以 `tools/dfm_summary.py` 彙整的摘要取代下表的空白列；留下的警告逐項說明處理方式，`NOT CHECKED` 與「疑似誤判」寫明怎麼確認。
 
 材料或層高待確認、命令沒有帶 `--material` 或 `--layer-height` 時（`print_settings.py` 印出 `Incomplete check:`），在「未含的判定」寫明缺哪一項與使用者的決定；都有帶入時寫「無」。
 
