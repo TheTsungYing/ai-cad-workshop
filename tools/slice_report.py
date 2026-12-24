@@ -935,6 +935,75 @@ def new_part(given, path):
             "mesh_error": None, "mesh_checks": [], "mesh_closed": None}
 
 
+def locate_slicer(command, slicer, dirs, cwd):
+    """The slicer to run: (command prefix, preset folders, None), or (None, dirs, why there is none).
+
+    A given `command` prefix is used as it is; `slicer` names another executable to use.
+    """
+    dirs = slicer_presets.studio_dirs() if dirs is None else dict(dirs)
+    if command is not None:
+        return command, dirs, None
+    if slicer:
+        exe = (Path(cwd) / slicer).resolve()
+        if not exe.is_file():
+            return None, dirs, f"找不到 {APP}：{exe} 不存在"
+        dirs["executable"] = str(exe)
+        dirs["install"] = install_of(exe) or dirs.get("install")
+    if not dirs.get("executable") or not Path(dirs["executable"]).is_file():
+        return None, dirs, f"找不到 {APP}（未安裝或不在標準位置）"
+    return [dirs["executable"]], dirs, None
+
+
+def preset_settings(config, model_json, root, settings, overrides, folder, *, filament=None, dirs=None,
+                    remember=True):
+    """The settings of a slice from the workshop's presets, written into `folder` as complete files.
+
+    `settings` is print_settings.resolve() for this model and `overrides` its slicer_overrides; the
+    result's overrides add the machine's default plate and the workshop's layer height. `error` says
+    why there are no usable settings; `choice` is then None unless only writing the files failed.
+    """
+    got = {"error": None, "warnings": [], "material": None, "material_source": None, "choice": None,
+           "presets": None, "sources": {}, "flats": {}, "expected": {}, "base_args": [], "overrides": overrides}
+    try:
+        choice = slicer_presets.choose(config, model_json, root, filament=filament, dirs=dirs, remember=remember)
+    except SettingsError as error:
+        got["error"] = f"無法決定切片設定：{error}"
+        return got
+    got.update(warnings=choice.get("warnings", []), material=choice["material"],
+               material_source=choice["material_source"])
+    if choice["status"] != "ok":
+        got["error"] = choice["reason"]
+        return got
+    got["choice"] = choice
+    try:
+        paths = slicer_presets.write_presets(choice, folder, dirs)
+        flats = {kind: json.loads(paths[kind].read_text(encoding="utf-8")) for kind in slicer_presets.KINDS}
+    except (SettingsError, OSError, ValueError) as error:
+        got["error"] = f"無法寫出完整設定檔：{error}"
+        return got
+    sources = dict(choice["sources"])
+    presets = {kind: choice[kind] for kind in slicer_presets.KINDS}
+    presets.update(sources=sources, files={k: str(p) for k, p in paths.items()})
+    machine = flats["machine"]
+    expected = {"printer_model": first(machine.get("printer_model")),
+                "nozzle_mm": number(first(machine.get("nozzle_diameter"))),
+                "printable_area": area_points(machine.get("printable_area")),
+                "area_source": "機型設定檔", "material": choice["material"], "project_ids": set()}
+    layer = layer_height_override(settings, model_json, root, flats["process"].get("layer_height"), overrides)
+    bed = default_bed_type(expected["printer_model"], dirs)
+    if bed and not any(o["key"] == "curr_bed_type" for o in overrides):
+        overrides = overrides + [override("curr_bed_type", bed, slicer_presets.FACTORY)]
+    if layer:
+        overrides = overrides + [layer]
+    got.update(presets=presets, sources=sources, flats=flats, expected=expected, overrides=overrides,
+               base_args=preset_args(paths))
+    return got
+
+
+def preset_args(paths):
+    return ["--load-settings", f"{paths['machine']};{paths['process']}", "--load-filaments", str(paths["filament"])]
+
+
 def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=None, no_project=False,
            timeout=DEFAULT_TIMEOUT, slicer=None, tolerance=None, dirs=None, command=None,
            converter=cad_convert, remember=True):
@@ -990,22 +1059,10 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
                 part.update(status="skipped", reason=reason)
         return finish(doc, output)
 
-    # Which slicer.
-    if command is None:
-        dirs = slicer_presets.studio_dirs() if dirs is None else dict(dirs)
-        if slicer:
-            exe = (cwd / slicer).resolve()
-            if not exe.is_file():
-                return skip_all(f"找不到 {APP}：{exe} 不存在")
-            dirs["executable"] = str(exe)
-            dirs["install"] = install_of(exe) or dirs.get("install")
-        if not dirs.get("executable") or not Path(dirs["executable"]).is_file():
-            return skip_all(f"找不到 {APP}（未安裝或不在標準位置）；切片進度維持待確認")
-        command = [dirs["executable"]]
-        doc["executable"] = dirs["executable"]
-    else:
-        dirs = slicer_presets.studio_dirs() if dirs is None else dirs
-        doc["executable"] = " ".join(map(str, command))
+    command, dirs, missing = locate_slicer(command, slicer, dirs, cwd)
+    if missing:
+        return skip_all(f"{missing}；切片進度維持待確認" if not slicer else missing)
+    doc["executable"] = " ".join(map(str, command))
 
     # Which settings.
     # A withdrawn release's saved project is passed over; one named with --project is used.
@@ -1044,35 +1101,17 @@ def report(model, files, output, *, root=ROOT, cwd=None, filament=None, project=
         doc["warnings"].append("專案檔路線在 Bambu Studio 2.9.1 只以命令列產生的專案驗證過。")
         flats = {"project": project_data}
     else:
-        try:
-            choice = slicer_presets.choose(config, model_json, root, filament=filament, dirs=dirs, remember=remember)
-        except SettingsError as error:
-            return skip_all(f"無法決定切片設定：{error}")
+        got = preset_settings(config, model_json, root, settings, overrides, output / "presets",
+                              filament=filament, dirs=dirs, remember=remember)
         # The workshop's settings are resolved again for the presets and repeat the reminders above.
-        print_settings.add_notes(doc["warnings"], choice.get("warnings", []))
-        doc["material"], doc["material_source"] = choice["material"], choice["material_source"]
-        if choice["status"] != "ok":
-            return skip_all(choice["reason"])
-        doc["settings_route"] = "presets"
-        try:
-            paths = slicer_presets.write_presets(choice, output / "presets", dirs)
-            flats = {kind: json.loads(paths[kind].read_text(encoding="utf-8")) for kind in slicer_presets.KINDS}
-        except (SettingsError, OSError, ValueError) as error:
-            return skip_all(f"無法寫出完整設定檔：{error}")
-        sources = dict(choice["sources"])
-        doc["presets"] = {kind: choice[kind] for kind in slicer_presets.KINDS}
-        doc["presets"].update(sources=sources, files={k: str(p) for k, p in paths.items()})
-        machine = flats["machine"]
-        expected = {"printer_model": first(machine.get("printer_model")),
-                    "nozzle_mm": number(first(machine.get("nozzle_diameter"))),
-                    "printable_area": area_points(machine.get("printable_area")),
-                    "area_source": "機型設定檔", "material": choice["material"], "project_ids": set()}
-        layer = layer_height_override(settings, model_json, root, flats["process"].get("layer_height"), overrides)
-        base_args = ["--load-settings", f"{paths['machine']};{paths['process']}",
-                     "--load-filaments", str(paths["filament"])]
-        bed = default_bed_type(expected["printer_model"], dirs)
-        if bed and not any(o["key"] == "curr_bed_type" for o in overrides):
-            overrides = overrides + [override("curr_bed_type", bed, slicer_presets.FACTORY)]
+        print_settings.add_notes(doc["warnings"], got["warnings"])
+        doc["material"], doc["material_source"] = got["material"], got["material_source"]
+        if got["choice"]:
+            doc["settings_route"] = "presets"
+        if got["error"]:
+            return skip_all(got["error"])
+        doc["presets"], sources, flats = got["presets"], got["sources"], got["flats"]
+        expected, base_args, overrides, layer = got["expected"], got["base_args"], got["overrides"], None
     if layer:
         overrides = overrides + [layer]
     doc["overrides"] = overrides
