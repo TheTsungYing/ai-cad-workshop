@@ -1,11 +1,14 @@
-"""Resolve the effective print settings and print the matching `cad model dfm` commands.
+"""Resolve the effective print settings and print the matching dfm commands.
 
     python tools/print_settings.py                     # workshop layers only
     python tools/print_settings.py desk-cable-clip     # id under models/, then examples/
     python tools/print_settings.py models/my-part      # or a model folder, or its model.json
     python tools/print_settings.py desk-cable-clip --json
     python tools/print_settings.py desk-cable-clip --printer "releases/r001/bambu/A1 fit test.3mf"
+    python tools/print_settings.py desk-cable-clip --step work/r002/desk-cable-clip_r002.step
 
+The command is `cad model dfm <id>`, or with --step `cad step dfm <file>` on the file to be delivered:
+the check a delivery is recorded with. Both take the same flags; one of them is enough.
 Model overrides take precedence over the bound device, its factory specifications and workshop
 defaults. An unbound older model keeps the legacy settings. Unknown values have no dfm flag.
 """
@@ -84,6 +87,21 @@ def find_model(arg, root=ROOT):
         return path
     raise SettingsError(f"unknown model {arg!r}: no models/{arg}/model.json, "
                         f"examples/{arg}/model.json, or model folder at that path")
+
+
+def step_file(given, model_json=None):
+    """The --step file as the dfm command names it: relative to the model folder when it lies inside."""
+    path = Path(given)
+    if not path.is_file() and model_json is not None and not path.is_absolute():
+        path = Path(model_json).parent / path
+    if not path.is_file():
+        raise SettingsError(f"--step file not found: {given}")
+    if path.suffix.lower() not in (".step", ".stp"):
+        raise SettingsError(f"--step takes a .step or .stp file, not {path.name}")
+    path = path.resolve()
+    if model_json is not None and path.is_relative_to(Path(model_json).resolve().parent):
+        path = path.relative_to(Path(model_json).resolve().parent)
+    return path.as_posix()
 
 
 def cad_material(name):
@@ -208,11 +226,12 @@ def device_layers(config_dir, model_json, root, book, device_name, mode):
 
 
 def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=None, mode=None, no_project=False,
-            check_layer=None):
+            check_layer=None, step=None):
     """Resolve the settings layers and return the result as one JSON-ready dict.
 
     `check_layer` is slicer_presets.check_layer_height(): the layer height the slice would use,
-    for the dfm --layer-height flag only. `effective` keeps the explicit settings.
+    for the dfm --layer-height flag only. `effective` keeps the explicit settings. `step` is
+    step_file()'s name of the STEP to check instead of a model id.
     """
     config_dir = Path(config_dir)
     book = printers.catalog(config_dir) if (config_dir / "printer-catalog.json").is_file() else {"models": {}}
@@ -259,6 +278,7 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
     printer_file = projects[0] if len(projects) == 1 else None
     printer_common = layer
 
+    base = DFM_BASE if step is None else ["cad", "step", "dfm", step, *DFM_BASE[4:]]
     dfm_commands, printer_commands, unmapped = [], [], []
     for filament in effective["filament"] or [None]:
         material = cad_material(filament) if filament is not None else None
@@ -266,10 +286,10 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
             unmapped.append(filament)
         extra = ["--material", material] if material else []
         dfm_commands.append({"filament": filament, "material": material,
-                             "argv": DFM_BASE + common + extra})
+                             "argv": base + common + extra})
         if printer_file:
             printer_commands.append({"filament": filament, "material": material,
-                                     "argv": DFM_BASE + ["--printer", printer_file] + printer_common + extra})
+                                     "argv": base + ["--printer", printer_file] + printer_common + extra})
 
     if spec:
         volume = effective["build_volume_mm"]
@@ -312,6 +332,8 @@ def resolve(config_dir, model_json=None, root=ROOT, printer=None, device_name=No
         "printer_dfm_commands": printer_commands,
         "check_layer_height": check_layer,
     }
+    if step is not None:
+        result["step_file"] = step
     add_notes(warnings, check_layer.get("warnings") or [])
     if spec or name:
         result.update(printer_profile=name, specifications=spec)
@@ -406,7 +428,11 @@ def format_text(result):
         if result["printer_dfm_commands"]:
             lines.append(f"Checking with Bambu Studio project {result['printer_file']}."
                          " Resolve any equipment differences above before accepting this check.")
-        lines.append(f"dfm check, from the model folder, with {ID_PLACEHOLDER} the id `cad run` printed:")
+        if result.get("step_file"):
+            lines.append("dfm check of the STEP to be delivered, from the model folder "
+                         "(add --json for tools/dfm_summary.py):")
+        else:
+            lines.append(f"dfm check, from the model folder, with {ID_PLACEHOLDER} the id `cad run` printed:")
         for command in result["printer_dfm_commands"] or result["dfm_commands"]:
             lines.append("  " + " ".join(shell_argument(arg) for arg in command["argv"]))
     flags = {"nozzle_mm": "--nozzle", "build_volume_mm": "--build-volume",
@@ -442,6 +468,8 @@ def main(argv=None, root=ROOT, dirs=None):
     project.add_argument("--no-project", action="store_true", help="check geometry without a saved slicer project")
     project.add_argument("--printer", metavar="PROJECT.3mf",
                         help="use this Bambu Studio project (absolute path or relative to the model folder)")
+    parser.add_argument("--step", metavar="FILE.step",
+                        help="print the check for this STEP, the file to be delivered (cad step dfm), not for a model id")
     group = parser.add_mutually_exclusive_group()
     parser.add_argument("--device", help="use a saved machine for this check only")
     parser.add_argument("--mode", choices=("single", "dual"), help="nozzle mode for this print")
@@ -453,13 +481,19 @@ def main(argv=None, root=ROOT, dirs=None):
     args = parser.parse_args(argv)
     try:
         model_json = find_model(args.model, root) if args.model else None
+        if args.snapshot:
+            print_checks.check_snapshot_target(args.snapshot, model_json)
+        step = step_file(args.step, model_json) if args.step else None
         check_layer = slicer_presets.check_layer_height(
             Path(root) / "config", model_json, root, dirs=dirs, project=args.printer,
             no_project=args.no_project, device_name=args.device)
         result = resolve(Path(root) / "config", model_json, root, printer=args.printer,
                          device_name=args.device, mode=args.mode, no_project=args.no_project,
-                         check_layer=check_layer)
+                         check_layer=check_layer, step=step)
         given = [*(args.measurements or []), *([args.compare] if args.compare else [])]
+        if step:
+            # Relative to the model folder; an absolute path stays as it is.
+            given.append(Path(model_json).parent / step if model_json else Path(step))
         notes = input_notes(model_json, given, root) if model_json and given else []
         if notes:
             # Before assess(): a snapshot it saves carries these too.

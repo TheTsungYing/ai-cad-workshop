@@ -163,12 +163,14 @@ AI 執行的完整步驟和建模命令在 **[docs/setup.md](docs/setup.md)**，
 | 外部參考（市售品等）的範本 | `templates/reference-notes.md` |
 | 拍照與量測說明 | `docs/measuring.md` |
 | 量測匯出檔、查詢有效設定的工具 | `tools/measure_step.py`、`tools/print_settings.py` |
+| 彙整可印性檢查結果的工具 | `tools/dfm_summary.py` |
 | 量測 STL 網格、拆開 3MF 專案的工具 | `tools/measure_mesh.py`、`tools/unpack_3mf.py` |
 | 比對修改前後量測結果的工具 | `tools/compare_measurements.py` |
 | 比對前後兩版形狀的工具 | `tools/compare_shapes.py` |
 | 背景切片並讀回結果、查詢切片設定的工具 | `tools/slice_report.py`、`tools/slicer_presets.py` |
 | 比較幾種列印擺法的工具 | `tools/compare_orientations.py` |
-| 標示作廢版本、歸檔交付後補充的工具 | `tools/releases.py` |
+| 檢查版本資料夾、標示作廢版本、歸檔交付後補充的工具 | `tools/releases.py` |
+| 其他工具共用的檔案雜湊函式 | `tools/file_record.py` |
 | 強度初步估算的工具、受力情境的範本 | `tools/strength_check.py`、`templates/strength.json` |
 | 某個模型的需求與尺寸 | `models/<id>/brief.md`、`models/<id>/model.json` |
 | 目前設計的程式 | `models/<id>/src/` |

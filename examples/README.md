@@ -36,7 +36,7 @@ cad run src/clip.py
 | --- | --- |
 | 回讀量測改用共用工具 | `cad run ../../tools/measure_step.py <STEP> --output-json work/<暫存目錄>/measurements.json`；範例的 `src/measure_step.py` 是當時模型自帶的腳本，新模型不需要 |
 | `print-settings.json`（設備設定紀錄） | `python ../../tools/print_settings.py <id> --measurements work/<暫存目錄>/measurements.json --snapshot work/<暫存目錄>/print-settings.json` |
-| 帶入設備設定的可印性檢查 | 執行 `python ../../tools/print_settings.py <id>` 印出的 `cad model dfm` 命令；材料或層高待確認時先問使用者 |
+| 帶入設備設定的可印性檢查 | 執行 `python ../../tools/print_settings.py <id> --step <受驗檔>` 印出的 `cad step dfm` 命令，加 `--json` 存檔後以 `python ../../tools/dfm_summary.py <檔案>` 彙整；材料或層高待確認時先問使用者 |
 | `slice-report.json`（背景切片回讀與網格是否封閉） | `python ../../tools/slice_report.py <id> <STEP> --output work/<暫存目錄>/slice` |
 | `orientation-report.json`（擺向比較，新功能件第一次建模時） | `python ../../tools/compare_orientations.py <id> <STEP> --output work/<暫存目錄>/orientations` |
 | `shape-diff.json`（與前一版的形狀差異，第二版起） | `cad run ../../tools/compare_shapes.py <前一版的交付檔> <本版的受驗檔> --output-json work/<暫存目錄>/shape-diff.json` |

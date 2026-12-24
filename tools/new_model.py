@@ -9,7 +9,6 @@ and design ID stored in the file fill the details not given on the command line.
 
 import argparse
 from datetime import date
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -21,8 +20,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 if __package__:
-    from . import printers
+    from . import file_record, printers
 else:
+    import file_record
     import printers
 
 
@@ -39,14 +39,6 @@ METADATA_FIELDS = (("title", "Title"), ("author", "Designer"), ("license", "Lice
                    ("url", "Origin"), ("design_model_id", "DesignModelId"))
 UNREADABLE_3MF = (zipfile.BadZipFile, zipfile.LargeZipFile, KeyError, OSError, EOFError,
                   RuntimeError, NotImplementedError, ValueError, zlib.error, ET.ParseError)
-
-
-def sha256_of(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def check_sources(parser, args):
@@ -217,7 +209,7 @@ def main():
             for source in sources:
                 try:
                     shutil.copyfile(source, vendor / source.name)
-                    digest = sha256_of(vendor / source.name)
+                    digest = file_record.sha256(vendor / source.name)
                 except OSError as error:
                     parser.error(f"Could not copy {source}: {error}")
                 copied.append({"path": f"references/vendor/{source.name}", "sha256": digest, "units": ""})

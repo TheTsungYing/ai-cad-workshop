@@ -18,9 +18,10 @@ distance to them, and the stress is read beyond an exclusion distance (1.5 x the
 Files to keep go to --output (strength-report.json, strength-summary.md, faces.json, a copy of the
 scenario, and per case study.json, result.json and the pictures); result.vtu and result.glb go to
 --large (default work/strength-recompute/<output path joined with '-'>/). Exit codes: 0 ok, 1 input error or a
-failed solve, 3 not run (no solver installed, or no cad), 4 solved but a case is below its margin,
-5 a face condition matches no face or more than one, 6 the STEP cannot be meshed for analysis.
-When several apply: 3, then 5, 6, 1, and 4 last.
+failed solve, 3 not run (no solver installed, or no cad), 4 solved but a case is below its margin
+(by the adopted reading, or by the highest reading 1 to 2 mesh sizes from the held faces) or moves
+more than its limit, 5 a face condition matches no face or more than one, 6 the STEP cannot be meshed for analysis.
+When several apply: 3, then 5, 6, 1, and 4 last. The last line printed names the exit code.
 
 --summarize-only reads results solved before. A case is read only when the study recorded in its
 result.json is the one the scenario gives now and the STEP is the one that was solved.
@@ -43,7 +44,9 @@ import unicodedata
 
 if __package__:
     from . import print_settings, printers
+    from .file_record import sha256
 else:
+    from file_record import sha256
     import print_settings
     import printers
 
@@ -80,10 +83,25 @@ AWAY_PNG = "stress-away-from-fixture.png"
 # wrong colour (purple was seen at u = 0).
 RAMP_LOW, RAMP_HIGH = 0.01, 0.99
 SETUP_U = {"fixture": 0.03, "load": 0.97, "other": 0.5}
-MESH_FAILURES = ("geometric matches in the mesher's faces", "Meshing failed")
+MESH_FAILURES = ("geometric matches in the mesher's faces", "Meshing failed", "the mesher sees ",
+                 "the mesher produced no volume elements")
+MESH_HINT = ("訊息點名的面不一定是受力面，也不一定是要改的面：先看它自己的面積，再檢查和它共邊的碎面、小倒角或自由曲面")
+# Loads whose resultant is this share of the sum of their sizes or less are a couple: what they do is
+# their moment. A scenario's expected moment may differ from the computed one by the second share.
+COUPLE_SHARE = 0.01
+MOMENT_SHARE = 0.03
 EXIT_PRIORITY = (3, 5, 6, 1, 4)
 
 OK, INPUT_ERROR, NOT_RUN, LOW_MARGIN, FACES_NOT_MATCHED, NO_MESH = 0, 1, 3, 4, 5, 6
+EXIT_TEXT = {
+    OK: "求解完成，各情境的餘裕都到門檻",
+    INPUT_ERROR: "輸入有誤，或有情境求解失敗",
+    NOT_RUN: "沒有執行",
+    LOW_MARGIN: "求解完成，但有情境的餘裕（含讀數範圍上限的餘裕）低於門檻，或位移超過上限",
+    FACES_NOT_MATCHED: "挑面條件不符，沒有求解",
+    NO_MESH: "這個 STEP 產生不了分析網格",
+}
+FACES_ONLY_TEXT = "只列面與材料，沒有求解"
 STATUS = {OK: "ok", INPUT_ERROR: "failed", NOT_RUN: "skipped", LOW_MARGIN: "low_margin",
           FACES_NOT_MATCHED: "faces_not_matched", NO_MESH: "no_analysis_mesh"}
 
@@ -95,14 +113,22 @@ MATERIAL_KEYS = ("name", "product", "poisson_ratio", "assumed")
 ASSUMED_KEYS = ("E_MPa", "strength_in_layer_MPa", "strength_across_layers_MPa", "density_g_cm3", "why")
 FACE_KEYS = ("label", "surface", "normal", "normal_tolerance_deg", "center", "tolerance_mm", "area_mm2",
              "pick", "ref")
-CASE_KEYS = ("label", "meaning", "fixtures", "loads", "judged_by", "why", "checks")
+CASE_KEYS = ("label", "meaning", "fixtures", "loads", "judged_by", "why", "checks", "expected_moment_N_mm")
 PICKS = ("only", "largest", "all")
 FIXTURE_TYPES = ("fixed", "roller")
 LOAD_TYPES = ("force", "pressure", "gravity", "acceleration")
 BODY_LOADS = ("gravity", "acceleration")
+# What cad 0.11.30 takes for each type and refuses anything beside. Checked here because cad reads the
+# study only when it solves, after --faces-only has said all is well.
+LOAD_VALUE = {"force": "vector_N", "pressure": "pressure_MPa", "gravity": "vector_g", "acceleration": "vector_g"}
+LOAD_VALUE_TEXT = {"vector_N": "[Fx, Fy, Fz]，單位 N", "pressure_MPa": "一個數，單位 MPa，正值往零件內壓",
+                   "vector_g": "[x, y, z]，單位 g，例如往下的重力是 [0, 0, -1]"}
+CHECK_KEYS = {"stress": ("kind", "label"), "displacement": ("kind", "label", "limit_mm", "faces")}
 JUDGED = ("in_layer", "across_layers")
 JUDGED_TEXT = {"in_layer": "層內", "across_layers": "層間"}
-VERDICT_TEXT = {"ok": "餘裕足夠", "low_margin": "餘裕低於門檻", "below_strength": "低於強度"}
+VERDICT_TEXT = {"ok": "餘裕足夠", "low_margin": "餘裕低於門檻", "below_strength": "低於強度",
+                "range_below_margin": "讀數範圍上限的餘裕低於門檻",
+                "inconclusive": "沒有可用的結論", "displacement_over_limit": "位移超過上限"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 LIMITS = [
@@ -128,6 +154,10 @@ class CadMissing(Exception):
 
 def is_number(value):
     return printers.is_number(value)
+
+
+def exit_line(code, text=None):
+    return f"結束碼 {code}：{text or EXIT_TEXT[code]}"
 
 
 def fmt(value, digits=1):
@@ -190,14 +220,6 @@ def width(text):
 
 def pad(text, columns):
     return text + " " * max(2, columns - width(text))
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def rel(path, base):
@@ -447,22 +469,63 @@ def check_case(name, case, faces, where):
                 raise CheckError(f"{spot} 必須是 JSON 物件")
             if entry.get("type") not in types:
                 raise CheckError(f"{spot}.type 必須是 {', '.join(map(repr, types))} 之一，不是 {entry.get('type')!r}")
-            if "faces" not in entry:
-                if kind == "fixtures" or entry["type"] not in BODY_LOADS:
-                    raise CheckError(f"{spot} 缺 faces（填 faces 的名稱）")
-                continue
-            names = entry["faces"]
-            if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
-                raise CheckError(f"{spot}.faces 必須是 faces 名稱的清單")
-            for face in names:
-                if face not in faces:
-                    raise CheckError(f"{spot}.faces 引用了不存在的面名稱 {face!r}（faces 有：{', '.join(faces)}）")
-                used.setdefault(face, set()).add(kind)
+            if entry["type"] in BODY_LOADS:
+                check_keys(entry, ("type", "vector_g"), f"{spot}（{entry['type']} 作用在整個零件，不填 faces）")
+            else:
+                check_keys(entry, ("faces", "type") + ((LOAD_VALUE[entry["type"]],) if kind == "loads" else ()), spot)
+                for face in face_names(entry, faces, spot):
+                    used.setdefault(face, set()).add(kind)
+            if kind == "loads":
+                check_load_value(entry, spot)
     both = [face for face, kinds in used.items() if len(kinds) > 1]
     if both:
         raise CheckError(f"{where}: {', '.join(map(repr, both))} 同時用在 fixtures 與 loads；同一個面不能既固定又受力")
-    if "checks" in case and not isinstance(case["checks"], (list, dict)):
-        raise CheckError(f"{where}.checks 必須是清單或物件（原樣交給 cad step solve）")
+    if "checks" in case:
+        check_checks(case["checks"], faces, f"{where}.checks")
+    if "expected_moment_N_mm" in case and not is_vector(case["expected_moment_N_mm"]):
+        raise CheckError(f"{where}.expected_moment_N_mm 必須是對零件原點的力矩 [Mx, My, Mz]（N·mm），不能全為 0")
+
+
+def is_vector(value):
+    return isinstance(value, list) and len(value) == 3 and all(map(is_number, value)) and norm(value) > 0
+
+
+def face_names(entry, faces, spot):
+    names = entry.get("faces")
+    if "faces" not in entry:
+        raise CheckError(f"{spot} 缺 faces（填 faces 的名稱）")
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise CheckError(f"{spot}.faces 必須是 faces 名稱的清單")
+    for face in names:
+        if face not in faces:
+            raise CheckError(f"{spot}.faces 引用了不存在的面名稱 {face!r}（faces 有：{', '.join(faces)}）")
+    return names
+
+
+def check_load_value(entry, spot):
+    key = LOAD_VALUE[entry["type"]]
+    value = entry.get(key)
+    if not (is_number(value) and value != 0 if key == "pressure_MPa" else is_vector(value)):
+        raise CheckError(f"{spot}.{key} 必須是{LOAD_VALUE_TEXT[key]}，不能是 0；現在是 {value!r}")
+
+
+def check_checks(checks, faces, where):
+    if not isinstance(checks, list) or not checks:
+        raise CheckError(f"{where} 必須是至少一項的清單；只要應力檢查時不用寫")
+    for i, entry in enumerate(checks):
+        spot = f"{where}[{i}]"
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if not isinstance(kind, str) or kind not in CHECK_KEYS:
+            raise CheckError(f"{spot}.kind 必須是 {', '.join(map(repr, CHECK_KEYS))} 之一，不是 {kind!r}")
+        check_keys(entry, CHECK_KEYS[kind], spot)
+        check_text(entry.get("label"), f"{spot}.label", required="label" in entry)
+        if kind == "displacement":
+            if not (is_number(entry.get("limit_mm")) and entry["limit_mm"] > 0):
+                raise CheckError(f"{spot}.limit_mm 必須是正數（最多能移動幾 mm）")
+            if "faces" in entry:
+                face_names(entry, faces, spot)
+    if sum(entry["kind"] == "stress" for entry in checks) > 1:
+        raise CheckError(f"{where} 只能有一個 stress 檢查")
 
 
 # ---------------------------------------------------------------------------
@@ -1035,7 +1098,7 @@ def load_text(load):
     if kind == "force" and isinstance(load.get("vector_N"), list):
         return f"{fmt_force(norm(load['vector_N']))} N，{direction_text(load['vector_N'])}"
     if kind == "pressure":
-        value = load.get("MPa", load.get("pressure_MPa", load.get("value")))
+        value = load.get("pressure_MPa")
         return f"壓力 {fmt(value, 3) if is_number(value) else '?'} MPa"
     if kind == "gravity":
         return "重力"
@@ -1064,8 +1127,70 @@ def study_for(scenario, case_name, picked, material):
     if "mesh" in scenario:
         study["mesh"] = scenario["mesh"]
     if "checks" in case:
-        study["checks"] = case["checks"]
+        study["checks"] = swap(case["checks"])
+        if not any(check["kind"] == "stress" for check in study["checks"]):
+            # cad adds the stress check only when no checks are given; its result says which face the peak is on.
+            study["checks"].append({"kind": "stress"})
     return study
+
+
+def load_moment(loads, listing):
+    """What a study's loads add up to: {resultant_N, moment_N_mm about the part's origin, couple, not_counted}.
+
+    cad spreads a force evenly over the area of its faces, so it acts at their area centroid; a pressure
+    on a flat face acts at that face's centroid, against its normal. A pressure on a curved face and the
+    loads on the whole part are not worked out here: they are listed in not_counted.
+    """
+    known = {face.get("ref"): face for face in listing}
+    pushes, missed = [], []
+    for load in loads:
+        faces = [known.get(ref) or {} for ref in load.get("faces") or []]
+        areas = [face.get("area_mm2") for face in faces]
+        centres = [face.get("center_mm") for face in faces]
+        flat = all(face.get("surface") == "plane" and is_vector(face.get("normal")) for face in faces)
+        located = bool(faces) and all(is_number(a) and a > 0 for a in areas) and all(
+            isinstance(c, list) and len(c) == 3 and all(map(is_number, c)) for c in centres)
+        if load["type"] == "force" and located:
+            total = sum(areas)
+            pushes.append((load["vector_N"], [sum(a * c[i] for a, c in zip(areas, centres)) / total for i in range(3)]))
+        elif load["type"] == "pressure" and located and flat:
+            for face, area, centre in zip(faces, areas, centres):
+                size = load["pressure_MPa"] * area / norm(face["normal"])
+                pushes.append(([-size * n for n in face["normal"]], centre))
+        else:
+            missed.append({"gravity": "重力", "acceleration": "加速度", "pressure": "曲面上的壓力"}.get(load["type"], load["type"]))
+    resultant = [sum(force[i] for force, _ in pushes) for i in range(3)]
+    moment = [sum(at[(i + 1) % 3] * force[(i + 2) % 3] - at[(i + 2) % 3] * force[(i + 1) % 3] for force, at in pushes)
+              for i in range(3)]
+    sizes = sum(norm(force) for force, _ in pushes)
+    return {"resultant_N": rounded_point(resultant), "moment_N_mm": rounded_point(moment),
+            "couple": len(pushes) > 1 and norm(resultant) <= COUPLE_SHARE * sizes, "not_counted": missed}
+
+
+def moment_problem(name, moment, expected):
+    """Why the case must not be solved: its loads do not make the moment the scenario expects. None when they do."""
+    if expected is None or moment["not_counted"]:
+        return None
+    off = norm([a - b for a, b in zip(moment["moment_N_mm"], expected)]) / norm(expected)
+    if off <= MOMENT_SHARE:
+        return None
+    return (f"情境 {name}：負載對原點的力矩是 {fmt_point(moment['moment_N_mm'])} N·mm，expected_moment_N_mm 是 "
+            f"{fmt_point(expected)}，相差 {fmt(100 * off)}%，超過 {fmt(100 * MOMENT_SHARE)}%。"
+            "請核對力的大小、方向與受力面的位置（沒有求解）")
+
+
+def moment_text(moment):
+    """One line about a couple, an expected moment or a load that is not worked out; None when there is none."""
+    parts = []
+    if moment["couple"] or moment["expected_N_mm"]:
+        parts.append(("力偶，" if moment["couple"] else "") + f"對原點的力矩 {fmt_point(moment['moment_N_mm'])} N·mm，"
+                     f"大小 {fmt(norm(moment['moment_N_mm']))}")
+        if moment["expected_N_mm"]:
+            parts.append(f"預期 {fmt_point(moment['expected_N_mm'])}"
+                         + ("，有未計入的負載，沒有比對" if moment["not_counted"] else ""))
+    if moment["not_counted"]:
+        parts.append(f"未計入：{'、'.join(moment['not_counted'])}")
+    return "；".join(parts) or None
 
 
 STUDY_TEXT = {"material": "材料數值", "fixtures": "固定", "loads": "負載", "mesh": "網格", "checks": "檢查"}
@@ -1140,9 +1265,19 @@ def new_case(scenario, name):
             "mesh": None, "solver": None, "fixture_edges": None, "exclude_mm": None, "adopted": None,
             "judged_by": case.get("judged_by", "across_layers"), "judged_by_given": "judged_by" in case,
             "why": case.get("why"), "factor": None, "load_to_reach_strength_N": None, "load_scale_to_strength": None,
-            "max_displacement_mm": None, "max_displacement_at_mm": None, "regions": {}, "verdict": None,
+            "max_displacement_mm": None, "max_displacement_at_mm": None, "displacement_checks": [], "regions": {}, "verdict": None,
             "findings": [], "notes": [], "warnings": [], "pictures": {}, "files": {"keep": [], "large": []},
             "elapsed_s": None}
+
+
+def range_top_text(reading, margin):
+    return (f"讀數範圍上限 {fmt_mpa(reading['range_top_MPa'])} MPa 的餘裕 {fmt(reading['range_top_factor'], 3)} "
+            f"低於門檻 {fmt(margin, 2)}")
+
+
+def displacement_text(check):
+    where = f"{'、'.join(check['faces'])} " if check["faces"] else ""
+    return f"{where}最大 {fmt(check['value_mm'], 3)} mm，上限 {fmt(check['limit_mm'], 3)} mm"
 
 
 def solve_case(runner, step, study_path, large_case, timeout):
@@ -1223,10 +1358,20 @@ def read_case(case, scenario, case_name, picked, large_case, keep_case, material
     case["findings"] = [{"code": f.get("code"), "severity": f.get("severity"), "message": f.get("message")}
                         for f in result.get("findings") or [] if isinstance(f, dict)]
     checks = measurements.get("checks") or []
-    peak_ref = None
-    if checks and isinstance(checks[0], dict):
-        peak_ref = (checks[0].get("where") or {}).get("ref")
+    # Checks come in the study's order: a displacement check says where the part moves most, not where the peak is.
+    judged_stress = next((c for c in checks if isinstance(c, dict) and c.get("kind") == "stress"), None)
+    peak_ref = ((judged_stress or {}).get("where") or {}).get("ref")
+    if judged_stress is None:
+        case["warnings"].append("result.json 沒有應力檢查，不知道峰值在哪個面；只依它離固定面邊緣的距離判斷")
+    for check in checks:
+        if isinstance(check, dict) and check.get("kind") == "displacement":
+            value, limit = check.get("value"), check.get("limit")
+            over = check.get("status") == "fails" or (is_number(value) and is_number(limit) and value > limit)
+            case["displacement_checks"].append({"label": check.get("label"), "value_mm": rounded(value, 4), "limit_mm": limit,
+                                                "faces": check.get("faces") or [], "over": over})
     peak = measurements.get("max_von_mises_MPa")
+    if not is_number(peak):
+        raise ValueError("result.json 沒有最大應力（measurements.max_von_mises_MPa）")
     peak_at = measurements.get("max_von_mises_at_mm")
     solver = {"peak_MPa": rounded(peak, 4), "peak_at_mm": rounded_point(peak_at), "peak_face_ref": peak_ref,
               "peak_face": None, "peak_distance_to_fixture_edge_mm": None,
@@ -1261,10 +1406,15 @@ def read_case(case, scenario, case_name, picked, large_case, keep_case, material
     on_held = peak_ref is not None and peak_ref in held_refs
     solver["peak_on_fixture"] = on_held
     near_edge = peak_distance is not None and peak_distance < exclude
-    by_distance = []
-    for mm in distances_at:
-        value, where, nodes = max_beyond(points, stress, distances, mm)
-        by_distance.append({"mm": mm, "stress_MPa": rounded(value, 2), "at_mm": rounded_point(where, 2), "nodes": nodes})
+
+    def readings(inside=None):
+        rows = []
+        for mm in distances_at:
+            value, where, nodes = max_beyond(points, stress, distances, mm, inside)
+            rows.append({"mm": mm, "stress_MPa": rounded(value, 2), "at_mm": rounded_point(where, 2), "nodes": nodes})
+        return rows
+
+    by_distance = readings()
     if on_held or near_edge:
         value, where, nodes = max_beyond(points, stress, distances, exclude)
         if value is None:
@@ -1276,31 +1426,56 @@ def read_case(case, scenario, case_name, picked, large_case, keep_case, material
     else:
         adopted = {"stress_MPa": rounded(peak, 2), "at_mm": rounded_point(peak_at, 2), "source": "solver_peak",
                    "nodes": None}
-    one = next(e for e in by_distance if e["mm"] == round(size + 1e-9, 1))
-    two = next(e for e in by_distance if e["mm"] == round(2 * size + 1e-9, 1))
-    within = [e["stress_MPa"] for e in by_distance if one["mm"] <= e["mm"] <= two["mm"] and e["stress_MPa"] is not None]
-    sensitive = False
-    if adopted["stress_MPa"] and within:
-        sensitive = max(within) - min(within) > SENSITIVE_SHARE * adopted["stress_MPa"]
-    adopted.update(by_distance=by_distance, range_MPa=[min(within), max(within)] if within else None,
-                   sensitive_to_distance=sensitive)
-    if sensitive:
-        case["notes"].append(f"讀數隨排除距離變化：網格尺寸 1 到 2 倍（{fmt(one['mm'])} 到 {fmt(two['mm'])} mm）之間是 "
-                             f"{fmt_mpa(adopted['range_MPa'][0])} 到 {fmt_mpa(adopted['range_MPa'][1])} MPa")
+    strengths = {"in_layer": material["strength_in_layer_MPa"]["value"],
+                 "across_layers": material["strength_across_layers_MPa"]["value"]}
+    strength = strengths[case["judged_by"]]
+    margin = scenario.get("margin", DEFAULT_MARGIN)
+    one, two = round(size + 1e-9, 1), round(2 * size + 1e-9, 1)
+
+    def judge_spread(reading, rows, label):
+        """Add what the readings between 1 and 2 mesh sizes say about `reading`, and the stress its margin uses."""
+        within = [e["stress_MPa"] for e in rows if one <= e["mm"] <= two and e["stress_MPa"] is not None]
+        value = reading["stress_MPa"]
+        low, high = (min(within), max(within)) if within else (None, None)
+        sensitive = bool(value and within) and high - low > SENSITIVE_SHARE * value
+        # With --exclude-mm the reading itself can lie outside that range: it counts as one of its ends.
+        crosses = bool(value and within) and min(low, value) < strength <= max(high, value)
+        reading.update(by_distance=rows, range_MPa=[low, high] if within else None, sensitive_to_distance=sensitive,
+                       inconclusive=crosses, margin_stress_MPa=max(value, high) if crosses else value)
+        # The reading reaches the margin and the top of the range does not: the reading and its margin stay
+        # as they are, and the top is given beside them.
+        top = max(high, value) if value and within else None
+        top_factor = round(strength / top, 3) if top else None
+        below = bool(top) and not crosses and top_factor < margin <= round(strength / value, 3)
+        reading.update(range_top_MPa=top, range_top_factor=top_factor, range_below_margin=below)
+        between = f"網格尺寸 1 到 2 倍（{fmt(one)} 到 {fmt(two)} mm）之間是 {fmt_mpa(low)} 到 {fmt_mpa(high)} MPa"
+        if sensitive:
+            case["notes"].append(f"{label}讀數隨排除距離變化：{between}")
+        if crosses:
+            outside = "" if low <= value <= high else f"（含採用的 {fmt_mpa(value)} MPa）"
+            case["notes"].append(f"{label}沒有可用的結論：{'' if sensitive else between + '，'}讀數的範圍{outside}跨過"
+                                 f"{JUDGED_TEXT[case['judged_by']]}強度 {fmt(strength)} MPa，餘裕以範圍上限 "
+                                 f"{fmt_mpa(reading['margin_stress_MPa'])} MPa 計。加密網格，或在分析用的模型把固定面移遠再算")
+        if below:
+            case["notes"].append(f"{label}{'' if sensitive else between + '，'}{range_top_text(reading, margin)}；"
+                                 f"採用的 {fmt_mpa(value)} MPa 餘裕 {fmt(strength / value, 3)}，達到門檻")
+
+    judge_spread(adopted, by_distance, "")
     case["adopted"] = adopted
 
     for name, region in (scenario.get("regions") or {}).items():
-        value, where, nodes = max_beyond(points, stress, distances, exclude, region_test(region))
-        case["regions"][name] = {"label": region.get("label"), "stress_MPa": rounded(value, 2),
-                                 "at_mm": rounded_point(where, 2), "nodes": nodes}
-        if not nodes:
+        rows = readings(region_test(region))
+        at = next(e for e in rows if e["mm"] == exclude)
+        entry = {"label": region.get("label"), "stress_MPa": at["stress_MPa"], "at_mm": at["at_mm"], "nodes": at["nodes"]}
+        case["regions"][name] = entry
+        judge_spread(entry, rows, f"範圍 {region.get('label') or name}：")
+        entry["factor"] = round(strength / entry["margin_stress_MPa"], 3) if entry["margin_stress_MPa"] else None
+        if not at["nodes"]:
             case["warnings"].append(f"範圍 {name} 裡沒有排除區外的節點")
 
     stress_value = adopted["stress_MPa"]
-    strengths = {"in_layer": material["strength_in_layer_MPa"]["value"],
-                 "across_layers": material["strength_across_layers_MPa"]["value"]}
     if stress_value and stress_value > 0:
-        factor = {key: round(value / stress_value, 3) for key, value in strengths.items()}
+        factor = {key: round(value / adopted["margin_stress_MPa"], 3) for key, value in strengths.items()}
     else:
         factor = {key: None for key in strengths}
     factor["judged"] = factor[case["judged_by"]]
@@ -1323,16 +1498,24 @@ def read_case(case, scenario, case_name, picked, large_case, keep_case, material
         case["load_to_reach_strength_N"] = {key: round(magnitude * factor[key], 1) for key in strengths}
     if not case["judged_by_given"]:
         case["notes"].append("judged_by 未指定，以層間強度判讀")
-    margin = scenario.get("margin", DEFAULT_MARGIN)
     judged = factor["judged"]
     if judged is None:
         case["verdict"] = "ok"
+    elif adopted["inconclusive"]:
+        case["verdict"] = "inconclusive"
     elif judged < 1:
         case["verdict"] = "below_strength"
     elif judged < margin:
         case["verdict"] = "low_margin"
+    elif adopted["range_below_margin"]:
+        case["verdict"] = "range_below_margin"
     else:
         case["verdict"] = "ok"
+    for check in case["displacement_checks"]:
+        if check["over"]:
+            case["notes"].append(f"位移超過上限：{displacement_text(check)}")
+            if case["verdict"] == "ok":
+                case["verdict"] = "displacement_over_limit"
     if adopted["source"] != "solver_peak":
         for finding in case["findings"]:
             if finding["code"] in ("yields", "low_margin"):
@@ -1471,6 +1654,11 @@ def run(args, root=ROOT, runner=None, cwd=None):
     material = resolve_material(material_spec, root / "config" / "print-materials.json", root, default_name)
     material["name_source"] = ("命令列 --material" if args.material else
                                "strength.json material.name" if material_spec.get("name") else default_source)
+    if material.get("density_g_cm3") is None:
+        heavy = [name for name in cases if any(load["type"] in BODY_LOADS for load in scenario["cases"][name]["loads"])]
+        if heavy:
+            raise CheckError(f"情境 {', '.join(heavy)} 有重力或加速度，需要密度：在 strength.json 的 "
+                             "material.assumed.density_g_cm3 寫明，或補進 config/print-materials.json")
     baseline = None
     if args.baseline:
         baseline_path = (cwd / args.baseline).resolve()
@@ -1567,6 +1755,18 @@ def run(args, root=ROOT, runner=None, cwd=None):
     if conflicts:
         doc["problems"] += conflicts
         return finish(doc, output, FACES_NOT_MATCHED)
+    doc["load_moments"] = {}
+    for name in cases:
+        moment = load_moment(study_for(scenario, name, picked, material)["loads"], listing)
+        expected = scenario["cases"][name].get("expected_moment_N_mm")
+        doc["load_moments"][name] = {**moment, "expected_N_mm": expected}
+        problem = moment_problem(name, moment, expected)
+        if problem:
+            doc["problems"].append(problem)
+        elif expected and moment["not_counted"]:
+            doc["warnings"].append(f"情境 {name} 的 expected_moment_N_mm 沒有比對：{'、'.join(moment['not_counted'])}未計入力矩")
+    if doc["problems"]:
+        return finish(doc, output, INPUT_ERROR)
     if args.faces_only:
         return finish(doc, output, OK)
 
@@ -1652,7 +1852,11 @@ def finish(doc, output, code):
     report = output / REPORT_NAME
     report.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     summary = output / SUMMARY_NAME
-    if doc["mode"] != "faces_only" and code not in (FACES_NOT_MATCHED,):
+    stopped_early = code == FACES_NOT_MATCHED or (code == INPUT_ERROR and not doc["cases"])
+    if summary.is_file() and (doc["mode"] == "faces_only" or stopped_early):
+        doc["warnings"].append(f"{SUMMARY_NAME} 是先前執行留下的，不屬於這一次")
+        report.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if doc["mode"] != "faces_only" and not stopped_early:
         summary.write_text(summary_markdown(doc), encoding="utf-8")
         doc["summary_file"] = str(summary)
     doc["report_file"] = str(report)
@@ -1779,6 +1983,7 @@ def baseline_table(baseline, doc):
             return {"stress_MPa": dig(source, "adopted", "stress_MPa"),
                     "stress_beyond_exclusion_MPa": beyond_exclusion(source),
                     "max_displacement_mm": dig(source, "max_displacement_mm"),
+                    "inconclusive": bool(dig(source, "adopted", "inconclusive")),
                     "load_to_reach_strength_N": dig(source, "load_to_reach_strength_N"),
                     "load_scale_to_strength": dig(source, "load_scale_to_strength"),
                     "mesh_size_mm": dig(source, "mesh", "size_mm")}
@@ -1804,6 +2009,8 @@ def baseline_notes(row):
             before, after = (row[side]["stress_beyond_exclusion_MPa"] for side in ("before", "after"))
             notes.append(f"改用同一種讀法（排除距離外的最大值）是 {fmt_mpa(before)} → {fmt_mpa(after)} MPa"
                          if is_number(before) and is_number(after) else "無法判斷同一種讀法的前後差異：缺排除距離那一列的讀數")
+    if row["before"]["inconclusive"] != row["after"]["inconclusive"]:
+        notes.append("到達強度的力算法不同：讀數範圍跨過強度的那一版以範圍上限計，另一版以採用的應力計，不能直接比較")
     if unknown:
         notes.append(f"無法判斷是否相同（前一版的報告沒有記錄）：{'、'.join(unknown)}")
     return notes
@@ -1839,16 +2046,30 @@ def reach_text(case):
     return "?"
 
 
+def region_text(region, margin):
+    text = f"{fmt_mpa(region['stress_MPa'])} MPa，在 {fmt_point(region['at_mm'])}，餘裕 {fmt_factor(region.get('factor'))}"
+    if region.get("sensitive_to_distance"):
+        text += f"；隨排除距離 {fmt_mpa(region['range_MPa'][0])} 到 {fmt_mpa(region['range_MPa'][1])} MPa"
+    if region.get("range_below_margin"):
+        text += f"；{range_top_text(region, margin)}"
+    return text + ("；沒有可用的結論，餘裕以範圍上限計" if region.get("inconclusive") else "")
+
+
 def case_reminders(case, margin):
     notes = []
-    if case.get("verdict") == "below_strength":
+    if case.get("verdict") == "inconclusive":
+        notes.append("沒有可用的結論：讀數範圍跨過強度，餘裕以範圍上限計")
+    elif case.get("verdict") == "below_strength":
         notes.append("低於強度")
     elif case.get("verdict") == "low_margin":
         notes.append(f"餘裕低於 {fmt(margin, 2)}")
+    elif case.get("verdict") == "range_below_margin":
+        notes.append(range_top_text(case["adopted"], margin))
     if not case.get("judged_by_given"):
         notes.append("judged_by 未指定，以層間判讀")
     if (case.get("adopted") or {}).get("sensitive_to_distance"):
         notes.append("讀數隨排除距離變化")
+    notes += [f"位移超過上限：{displacement_text(check)}" for check in case.get("displacement_checks") or [] if check["over"]]
     return "；".join(notes)
 
 
@@ -1952,8 +2173,7 @@ def summary_markdown(doc):
                      + f"。採用 {fmt(case['exclude_mm'])} mm 的 {fmt_mpa(adopted['stress_MPa'])} MPa"
                      + ("，" + "；".join(case["notes"]) if case["notes"] else ""))
         for region_name, region in case["regions"].items():
-            lines.append(f"  - 範圍 {md(region.get('label') or region_name)}：{fmt_mpa(region['stress_MPa'])} MPa，"
-                         f"在 {fmt_point(region['at_mm'])}（{region['nodes']} 個節點）")
+            lines.append(f"  - 範圍 {md(region.get('label') or region_name)}：{region_text(region, doc['margin'])}（{region['nodes']} 個節點）")
     lines.append("")
 
     lines += ["### 挑到的面", "", "| 名稱 | 用途 | 編號 | 面積 (mm²) | 中心 (mm) | 法向 |", "| --- | --- | --- | --- | --- | --- |"]
@@ -1966,6 +2186,9 @@ def summary_markdown(doc):
             lines.append(f"| {name} | {md(label)} | #{face['ordinal']} `{md(face['ref'])}` | {fmt(face['area_mm2'], 2)} | "
                          f"{fmt_point(face['center_mm'], 2)} | {normal} |")
     lines.append("")
+    moments = {name: moment_text(moment) for name, moment in (doc.get("load_moments") or {}).items()}
+    if any(moments.values()):
+        lines += [f"- {md(name)} 的負載：{md(text)}" for name, text in moments.items() if text] + [""]
     if doc.get("face_changes"):
         lines += ["和前一版比，下列面的面積或位置變了，請確認仍然是同一個面：", ""]
         for change in doc["face_changes"]:
@@ -2070,6 +2293,10 @@ def format_text(doc):
             for candidate in entry["candidates"]:
                 failed = candidate.get("failed")
                 lines.append(f"      候選 {face_text(candidate)}" + (f"；不符合：{'、'.join(failed)}" if failed else ""))
+    for name, moment in (doc.get("load_moments") or {}).items():
+        text = moment_text(moment)
+        if text:
+            row("負載的力矩", f"{name}：{text}")
     for change in doc.get("face_changes", []):
         lines.append(f"  提醒：面 {change['face']} 和前一版比面積變動 {fmt(change['area_change_pct'])}%、"
                      f"中心移動 {fmt(change['center_move_mm'], 2)} mm，請確認仍然是同一個面")
@@ -2095,12 +2322,14 @@ def format_text(doc):
             f"判讀用{JUDGED_TEXT[case['judged_by']]}", 4)
         row("到達強度的力", f"層內／層間 {reach_text(case)}", 4)
         row("最大位移", f"{fmt(case['max_displacement_mm'], 3)} mm", 4)
+        for check in case["displacement_checks"]:
+            row("位移上限", displacement_text(check) + ("，超過" if check["over"] else "，符合"), 4)
         mesh = case["mesh"]
         row("網格", f"{fmt(mesh['size_mm'], 2)} mm，{mesh['elements']} 個元素"
             + (f"（由 {fmt(mesh['refined_from_mm'], 2)} mm 自動加密）" if mesh.get("refined_from_mm") else ""), 4)
         row("findings", "、".join(f["code"] + (f"（{f['note']}）" if f.get("note") else "") for f in case["findings"]) or "無", 4)
         for name_, region in case["regions"].items():
-            row("範圍", f"{region.get('label') or name_}：{fmt_mpa(region['stress_MPa'])} MPa，在 {fmt_point(region['at_mm'])}", 4)
+            row("範圍", f"{region.get('label') or name_}：{region_text(region, doc['margin'])}", 4)
         for note in case["notes"]:
             lines.append(f"    註：{note}")
         for warning in case["warnings"]:
@@ -2112,15 +2341,17 @@ def format_text(doc):
     if code == FACES_NOT_MATCHED:
         lines.append("挑面條件要修正：依上面列的候選面改 strength.json 的 faces，再重跑（沒有求解）。")
     elif code == NO_MESH:
+        lines.append(MESH_HINT + "。")
         lines.append("這個 STEP 產生不了分析網格：依「強度檢查」的規則另建分析用簡化模型（檔名帶 _analysis），"
                      "在 strength.json 的 analysis_model 寫明改動，以 --delivered 帶入交付件再算。")
     elif code == LOW_MARGIN:
-        lines.append(f"有情境的餘裕低於門檻 {fmt(doc['margin'], 2)}：把結果與限制告訴使用者，由使用者決定。這不是零件不能用的證明。")
+        lines.append(f"有情境的餘裕（含讀數範圍上限的餘裕）低於門檻 {fmt(doc['margin'], 2)}，或位移超過上限：把結果與限制告訴使用者，由使用者決定。這不是零件不能用的證明。")
     elif doc["mode"] == "faces_only" and code == OK:
         lines.append("只列面與材料，沒有求解。確認挑到的面後拿掉 --faces-only 再跑。")
     lines.append(f"報告：{doc.get('report_file')}")
     if doc.get("summary_file"):
         lines.append(f"摘要：{doc['summary_file']}")
+    lines.append(exit_line(code, FACES_ONLY_TEXT if code == OK and doc["mode"] == "faces_only" else None))
     return "\n".join(lines)
 
 
@@ -2152,17 +2383,20 @@ def main(argv=None, root=ROOT, runner=None, cwd=None):
         code, doc, message = run(args, root=root, runner=runner, cwd=cwd)
     except (CheckError, printers.SettingsError) as error:
         print(f"strength_check: {error}", file=sys.stderr)
+        print(exit_line(INPUT_ERROR), file=sys.stderr)
         if args.json:
             print(json.dumps({"status": "failed", "exit_code": INPUT_ERROR, "error": str(error)}, ensure_ascii=False))
         return INPUT_ERROR
     except OSError as error:
         print(f"strength_check: 無法讀寫檔案：{error}", file=sys.stderr)
+        print(exit_line(INPUT_ERROR), file=sys.stderr)
         return INPUT_ERROR
     if doc is None:
         if args.json:
             print(json.dumps({"status": STATUS[code], "exit_code": code, "message": message}, ensure_ascii=False))
         else:
             print(message)
+            print(exit_line(code))
         return code
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=2))

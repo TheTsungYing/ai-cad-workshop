@@ -5,6 +5,7 @@ The tool uses the Python standard library only, so these need no cad. Run from t
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -270,6 +271,9 @@ class MeasureMeshTest(unittest.TestCase):
         saved = report.read_text(encoding="utf-8")
         self.assertTrue(saved.endswith("}\n"))
         self.assertEqual(json.loads(saved), json.loads(result.stdout))
+        self.assertEqual(json.loads(saved)["input_file"], {
+            "name": "box.stl", "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "bytes": path.stat().st_size})
+        self.assertEqual(json.loads(saved)["source"], "mesh")  # compare_measurements.py tells the kinds apart by it
         again = self.run_tool(path, "--output-json", report)
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("measure_mesh: cannot save measurements", again.stderr)
@@ -277,6 +281,11 @@ class MeasureMeshTest(unittest.TestCase):
         missing = self.run_tool(path, "--output-json", self.folder / "no" / "such" / "r.json")
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("measure_mesh: cannot save measurements", missing.stderr)
+        # Refused before measuring: said even for a mesh that cannot be read.
+        self.assertIn("still holds the earlier result", again.stderr)
+        broken = self.folder / "broken.stl"
+        broken.write_bytes(b"")
+        self.assertIn("cannot save measurements", self.run_tool(broken, "--output-json", report).stderr)
 
     def test_report_is_consumed_by_print_settings(self):
         report = self.folder / "mesh-readback.json"

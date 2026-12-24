@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from zipfile import ZipFile
 
 from tools import slicer_presets as sp
@@ -368,6 +369,28 @@ class SlicerPresetsTest(unittest.TestCase):
         self.assertEqual(result["status"], "undecided")
         self.assertEqual(result["candidates"], ["Generic PA-X @BBL A1", "Generic PA-Y @BBL A1"])
         self.assertIn("Generic PA-X @BBL A1", result["reason"])
+
+    def test_index_finds_what_find_preset_finds(self):
+        self.filament("Generic PLA @BBL A1", "PLA", where="system")
+        self.filament("Generic PLA @BBL A1", "PLA", where="user")
+        self.filament("Generic PETG @BBL A1", "PETG", where="system")
+        vendors = self.install / "resources" / "profiles"
+        for path in ("BBL/filament/a/Twice.json", "BBL/filament/b/Twice.json", "BBL/filament/a/Direct.json",
+                     "BBL/filament/Direct.json", "AAA/filament/Bambu PLA Basic @BBL A1.json", "AAA/filament/Only.json"):
+            self.write(vendors / path, {"name": "x"})
+        find = sp.preset_finder("filament", self.dirs)
+        names = {p.stem for folder in sp.search_folders("filament", self.dirs) for p in folder.rglob("*.json")}
+        self.assertLessEqual({"Twice", "Direct", "Only"}, names)
+        for name in sorted(names):
+            self.assertEqual(find("filament", name, self.dirs), sp.find_preset("filament", name, self.dirs), name)
+        # Not in the index: the lookup and its error are find_preset()'s.
+        with self.assertRaisesRegex(sp.SettingsError, "Absent"):
+            find("filament", "Absent", self.dirs)
+        self.assertEqual(find("process", A1_PROCESS, self.dirs), sp.find_preset("process", A1_PROCESS, self.dirs))
+
+    def test_inference_does_not_search_the_folders_for_every_preset(self):
+        with mock.patch.object(sp, "find_preset", side_effect=AssertionError("searched again")):
+            self.assertEqual(sp.generic_candidates("PETG", A1, self.dirs), ["Generic PETG @BBL A1"])
 
     def test_user_copies_do_not_count_as_generic_candidates(self):
         self.filament("Generic PETG @BBL A1 - copy", "PETG", where="user")

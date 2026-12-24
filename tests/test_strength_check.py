@@ -238,14 +238,21 @@ def write_results(out, study, field, findings=("yields",)):
     far = max(range(len(points)), key=lambda i: lengths[i])
     forces = [load["vector_N"] for load in study["loads"] if load.get("type") == "force"]
     applied = [sum(f[i] for f in forces) for i in range(3)]
+    # One result per check, in the study's order; without checks cad makes the stress check alone.
+    where = {"stress": {"ref": faces_of(peak_at)[0] if faces_of(peak_at) else None, "at": list(peak_at)},
+             "displacement": {"ref": "block/f:xmax", "at": list(points[far])}}
+    checks = [{"kind": check["kind"], "where": where[check["kind"]]} for check in study.get("checks") or [{"kind": "stress"}]]
+    for check, asked in zip(checks, study.get("checks") or []):
+        if check["kind"] == "displacement":
+            check.update(label="Displacement", value=lengths[far], limit=asked["limit_mm"],
+                         status="fails" if lengths[far] > asked["limit_mm"] else "passes", faces=asked.get("faces", []))
     result = {"ok": not findings, "findings": [{"severity": "error" if code == "yields" else "warning", "code": code,
                                                 "message": code} for code in findings],
               "measurements": {"max_von_mises_MPa": stress[peak_index], "max_von_mises_at_mm": list(peak_at),
                                "max_displacement_mm": lengths[far], "max_displacement_at_mm": list(points[far]),
                                "applied_force_N": applied, "reaction_force_N": [-v for v in applied],
                                "deformation_scale": 5.0, "safety_factor": 0.5,
-                               "checks": [{"kind": "stress", "where": {"ref": faces_of(peak_at)[0] if faces_of(peak_at) else None,
-                                                                       "at": list(peak_at)}}],
+                               "checks": checks,
                                "mesh": {"elements": len(tetrahedra()), "nodes": len(points), "size_mm": 1.0,
                                         "order": 2, "mesher": "netgen", "solver": "calculix 2.23 (C3D10)"},
                                "study": study},
@@ -348,6 +355,12 @@ class Base(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = sc.main(["block", step, "--output", output, *extra], root=self.root, runner=cad, cwd=self.model)
+        # Every run ends by naming its exit code, on stderr when there is no report; --json prints only JSON.
+        if "--json" in extra:
+            json.loads(out.getvalue())
+        else:
+            last = (out.getvalue().strip() or err.getvalue().strip()).splitlines()[-1]
+            self.assertTrue(last.startswith(f"結束碼 {code}："), last)
         return code, out.getvalue(), err.getvalue(), cad
 
     def report(self, output="work/strength"):
@@ -613,6 +626,53 @@ class ScenarioTest(Base):
         data["cases"]["hang"]["loads"][0]["faces"] = ["wall"]
         self.assertRejected(data, "'wall'", "既固定又受力")
 
+    def test_each_load_takes_the_fields_cad_takes(self):
+        tip = {"faces": ["tip"]}
+        for load, words in (
+                ({**tip, "type": "force"}, ("loads[0].vector_N", "[Fx, Fy, Fz]")),
+                ({**tip, "type": "force", "vector_N": [0, 0]}, ("loads[0].vector_N",)),
+                ({**tip, "type": "force", "vector_N": [0, 0, 0]}, ("loads[0].vector_N", "不能是 0")),
+                ({**tip, "type": "force", "vector_N": [0, 0, 1], "MPa": 1}, ("loads[0]", "'MPa'")),
+                ({**tip, "type": "pressure", "MPa": 0.2}, ("'MPa'", "pressure_MPa")),
+                ({**tip, "type": "pressure", "pressure_MPa": 0}, ("loads[0].pressure_MPa",)),
+                ({**tip, "type": "pressure", "pressure_MPa": [1, 0, 0]}, ("loads[0].pressure_MPa",)),
+                ({"type": "pressure", "pressure_MPa": 1}, ("缺 faces",)),
+                ({"type": "gravity", "vector_mm_s2": [0, 0, -9810]}, ("'vector_mm_s2'", "vector_g")),
+                ({"type": "gravity"}, ("loads[0].vector_g",)),
+                ({**tip, "type": "acceleration", "vector_g": [5, 0, 0]}, ("'faces'", "整個零件"))):
+            with self.subTest(load=load):
+                data = scenario()
+                data["cases"]["hang"]["loads"] = [load]
+                self.assertRejected(data, "cases.hang.loads[0]", *words)
+        data = scenario()
+        data["cases"]["hang"]["fixtures"][0]["stiffness"] = 1
+        self.assertRejected(data, "cases.hang.fixtures[0]", "'stiffness'")
+        for load in ({**tip, "type": "pressure", "pressure_MPa": -0.2}, {"type": "acceleration", "vector_g": [5, 0, 0]}):
+            data["cases"]["hang"].update(loads=[load], fixtures=scenario()["cases"]["hang"]["fixtures"])
+            sc.check_scenario(data)
+
+    def test_checks_are_validated_before_solving(self):
+        for checks, words in (({"kind": "stress"}, "清單"), ([], "清單"), ([{"kind": "buckling"}], "'buckling'"),
+                              ([{"kind": ["stress"]}], "'stress'"), ([{"kind": "stress", "label": None}], "label"),
+                              ([{"kind": "displacement"}], "limit_mm"),
+                              ([{"kind": "displacement", "limit_mm": 0}], "limit_mm"),
+                              ([{"kind": "displacement", "limit_mm": 1, "faces": ["top"]}], "'top'"),
+                              ([{"kind": "stress", "limit_mm": 1}], "'limit_mm'"),
+                              ([{"kind": "stress"}, {"kind": "stress"}], "只能有一個")):
+            with self.subTest(checks=checks):
+                data = scenario()
+                data["cases"]["hang"]["checks"] = checks
+                self.assertRejected(data, "cases.hang.checks", words)
+
+    def test_a_load_on_the_whole_part_needs_a_density(self):
+        assumed = {"E_MPa": 1800, "strength_in_layer_MPa": 30, "strength_across_layers_MPa": 12, "why": "網頁"}
+        data = scenario(material={"name": "ABS", "assumed": assumed})
+        data["cases"]["hang"]["loads"] = [{"type": "gravity", "vector_g": [0, 0, -1]}]
+        self.assertRejected(data, "hang", "density_g_cm3")
+        assumed["density_g_cm3"] = 1.04
+        self.write_scenario(data)
+        self.assertEqual(self.run_tool("--faces-only")[0], 0)
+
     def test_analysis_model_required_for_an_analysis_file(self):
         analysis = self.model / "work" / "block_analysis.step"
         analysis.write_text("fake", encoding="utf-8")
@@ -706,6 +766,9 @@ class RunTest(Base):
     def case(self, output="work/strength", name="hang"):
         return self.report(output)["cases"][name]
 
+    def summary(self):
+        return (self.model / "work" / "strength" / sc.SUMMARY_NAME).read_text(encoding="utf-8")
+
     def test_study_file(self):
         code, out, err, cad = self.run_tool()
         study = json.loads((self.model / "work" / "strength" / "hang" / "study.json").read_text(encoding="utf-8"))
@@ -765,6 +828,170 @@ class RunTest(Base):
         self.assertEqual(case["adopted"]["at_mm"], [60.0, 5.0, 2.0])
         self.assertAlmostEqual(case["solver"]["peak_distance_to_fixture_edge_mm"], edge_distance((60.0, 5.0, 2.0)), places=3)
 
+    def test_a_displacement_check_first_does_not_hide_the_peak_on_the_held_face(self):
+        def middle(p):  # peak in the middle of the held face, farther from its edges than the exclusion
+            return 100 - 10 * p[0] - abs(p[1] - 5) - abs(p[2] - 2)
+        stress, moves = {"kind": "stress"}, {"kind": "displacement", "limit_mm": 0.5, "faces": ["tip"]}
+        for checks in ([stress, moves], [moves, stress], [moves]):
+            with self.subTest(checks=checks):
+                data = scenario()
+                data["cases"]["hang"]["checks"] = checks
+                self.write_scenario(data)
+                self.run_tool(cad=FakeCad(field=middle))
+                case = self.case()
+                self.assertTrue(case["solver"]["peak_on_fixture"])
+                self.assertEqual(case["solver"]["peak_face"], "wall")
+                self.assertEqual(case["adopted"]["source"], "away_from_fixture_edges")
+                study = json.loads((self.model / "work" / "strength" / "hang" / "study.json").read_text(encoding="utf-8"))
+                self.assertEqual(sum(check["kind"] == "stress" for check in study["checks"]), 1)
+                named = next(check for check in study["checks"] if check["kind"] == "displacement")
+                self.assertEqual(named["faces"], ["block/f:xmax"])
+
+    def test_a_reading_across_the_strength_has_no_conclusion(self):
+        # 40 / (1 + x): 40 at the wall, 20 at 1 mm from it, 13.3 at 2 mm; in-layer strength 31.
+        cad = FakeCad(field=lambda p: 40 / (1 + p[0]) if p[1:] == (5.0, 2.0) or p[0] else 13)
+        code, out, err, _ = self.run_tool(cad=cad)
+        case = self.case()
+        self.assertEqual(case["adopted"]["range_MPa"], [20, 40])
+        self.assertTrue(case["adopted"]["inconclusive"])
+        self.assertEqual(case["verdict"], "inconclusive")
+        self.assertAlmostEqual(case["factor"]["judged"], round(31 / 40, 3))
+        self.assertEqual(code, 4)
+        self.assertIn("沒有可用的結論", out)
+        self.assertIn("跨過層內強度 31 MPa，餘裕以範圍上限 40.0 MPa 計", out)
+        self.assertIn("沒有可用的結論", (self.model / "work" / "strength" / sc.SUMMARY_NAME).read_text(encoding="utf-8"))
+
+    def test_the_margin_uses_the_upper_end_when_the_adopted_reading_is_lower(self):
+        # Up to 1.41 mm from the edges the nodes read 40, those past 1.5 only 20.
+        def field(p):
+            return 100 if edge_distance(p) < 0.9 else (40 if edge_distance(p) < 1.45 else 20)
+        code, out, err, _ = self.run_tool(cad=FakeCad(field=field))
+        case = self.case()
+        self.assertEqual((case["adopted"]["stress_MPa"], case["adopted"]["range_MPa"]), (20, [20, 40]))
+        self.assertAlmostEqual(case["factor"]["judged"], round(31 / 40, 3))
+        self.assertEqual((case["verdict"], code), ("inconclusive", 4))
+        # The same spread below the strength keeps its margin from the adopted reading, and is still not enough.
+        code, out, err, _ = self.run_tool(cad=FakeCad(field=scaled(field, 0.5)))
+        case = self.case()
+        self.assertTrue(case["adopted"]["sensitive_to_distance"])
+        self.assertFalse(case["adopted"]["inconclusive"])
+        self.assertAlmostEqual(case["factor"]["judged"], 3.1)
+        self.assertEqual((case["verdict"], code), ("range_below_margin", 4))
+
+    def test_the_top_of_the_range_below_the_margin_is_exit_4(self):
+        def field(p):  # adopted 10 (margin 3.1); the readings from 1 mesh size on reach 20 (margin 1.55)
+            return 50 if edge_distance(p) < 0.9 else (20 if edge_distance(p) < 1.45 else 10)
+        code, out, err, _ = self.run_tool(cad=FakeCad(field=field))
+        case, summary = self.case(), self.summary()
+        self.assertEqual((case["verdict"], code), ("range_below_margin", 4))
+        # The adopted stress and what follows from it are not replaced.
+        self.assertEqual((case["adopted"]["stress_MPa"], case["adopted"]["margin_stress_MPa"]), (10, 10))
+        self.assertAlmostEqual(case["factor"]["judged"], 3.1)
+        self.assertAlmostEqual(case["load_to_reach_strength_N"]["in_layer"], 31.0)
+        self.assertEqual((case["adopted"]["range_top_MPa"], case["adopted"]["range_top_factor"]), (20, 1.55))
+        said = "讀數範圍上限 20.0 MPa 的餘裕 1.55 低於門檻 2"
+        self.assertIn(said, out)
+        self.assertIn("採用的 10.0 MPa 餘裕 3.1，達到門檻", out)
+        self.assertIn(said, summary)
+        self.assertNotIn("餘裕低於 2", summary)
+        self.assertNotIn("沒有可用的結論", out + summary)
+
+    def test_the_top_of_the_range_at_or_above_the_margin_is_fine(self):
+        def field(p):
+            return 20 if edge_distance(p) < 1.45 else 10
+        data = scenario()
+        for margin, wanted in ((1.55, 0), (1.5, 0), (1.56, 4)):  # 31 / 20 is 1.55
+            with self.subTest(margin=margin):
+                data["margin"] = margin
+                self.write_scenario(data)
+                code, out, err, _ = self.run_tool(cad=FakeCad(field=field))
+                self.assertEqual(self.case()["adopted"]["range_top_factor"], 1.55)
+                self.assertEqual((self.case()["verdict"], code), ("range_below_margin" if wanted else "ok", wanted))
+                self.assertEqual("讀數範圍上限 20.0 MPa" in out, wanted == 4)
+
+    def test_a_low_top_of_the_range_with_a_reading_outside_it(self):
+        def field(p):  # 1 to 2 mesh sizes from the edges reads 18 to 20; 5 mm away only 1
+            return 20 if edge_distance(p) < 1.45 else (18 if edge_distance(p) < 2.6 else 1)
+        code, out, err, _ = self.run_tool("--exclude-mm", "5", cad=FakeCad(field=field))
+        case = self.case()
+        self.assertEqual((case["adopted"]["stress_MPa"], case["adopted"]["range_MPa"]), (1, [18, 20]))
+        self.assertEqual((case["verdict"], code), ("range_below_margin", 4))
+        self.assertAlmostEqual(case["factor"]["judged"], 31.0)
+
+    def test_a_low_adopted_reading_keeps_its_own_verdict(self):
+        def field(p):  # adopted 18 is already below the margin of 2, and so is 20
+            return 20 if edge_distance(p) < 1.45 else 18
+        code, out, err, _ = self.run_tool(cad=FakeCad(field=field))
+        self.assertEqual((self.case()["verdict"], code), ("low_margin", 4))
+        self.assertFalse(self.case()["adopted"]["range_below_margin"])
+
+    def test_a_low_top_of_the_range_still_lists_a_displacement_over_its_limit(self):
+        def field(p):
+            return 20 if edge_distance(p) < 1.45 else 10
+        data = scenario()
+        data["cases"]["hang"]["checks"] = [{"kind": "displacement", "limit_mm": 7.0, "faces": ["tip"]}]
+        self.write_scenario(data)
+        code, out, err, _ = self.run_tool(cad=FakeCad(field=field))
+        self.assertEqual((self.case()["verdict"], code), ("range_below_margin", 4))
+        for text in (out, self.summary()):
+            self.assertIn("位移超過上限：block/f:xmax 最大 7.2 mm，上限 7 mm", text)
+            self.assertIn("讀數範圍上限 20.0 MPa 的餘裕 1.55 低於門檻 2", text)
+
+    def test_a_region_says_the_same_about_the_top_of_its_range(self):
+        def field(p):
+            return 20 if edge_distance(p) < 1.45 else 10
+        self.write_scenario(scenario(regions={"root": {"label": "根部", "x": [0, 5]}, "far": {"x": [50, None]}}))
+        code, out, err, _ = self.run_tool(cad=FakeCad(field=field))
+        root, far = (self.case()["regions"][name] for name in ("root", "far"))
+        self.assertEqual((root["range_below_margin"], far["range_below_margin"]), (True, False))
+        self.assertAlmostEqual(root["factor"], 3.1)
+        said = "讀數範圍上限 20.0 MPa 的餘裕 1.55 低於門檻 2"
+        self.assertTrue(any(note.startswith(f"範圍 根部：{said}") for note in self.case()["notes"]))
+        for text in (out, self.summary()):
+            line = next(line for line in text.splitlines() if "根部：10.0 MPa" in line)
+            self.assertIn(said, line)
+
+    def test_a_reading_beyond_the_range_does_not_hide_it(self):
+        # 1 to 2 mesh sizes from the edges reads 35 to 40, all over the strength of 31; 5 mm away only 1.
+        def field(p):
+            return 40 if edge_distance(p) < 1.45 else (35 if edge_distance(p) < 2.6 else 1)
+        code, out, err, _ = self.run_tool("--exclude-mm", "5", cad=FakeCad(field=field))
+        case = self.case()
+        self.assertEqual((case["adopted"]["stress_MPa"], case["adopted"]["range_MPa"]), (1, [35, 40]))
+        self.assertEqual((case["verdict"], code), ("inconclusive", 4))
+        self.assertAlmostEqual(case["factor"]["judged"], round(31 / 40, 3))
+        self.assertIn("（含採用的 1.0 MPa）", out)
+
+    def test_moving_more_than_the_limit_is_exit_4(self):
+        for limit, wanted in ((7.0, 4), (7.5, 0)):  # the free end moves 7.2 mm
+            with self.subTest(limit=limit):
+                data = scenario()
+                data["cases"]["hang"]["checks"] = [{"kind": "displacement", "limit_mm": limit, "faces": ["tip"]}]
+                self.write_scenario(data)
+                code, out, err, _ = self.run_tool(cad=FakeCad(field=scaled(edge_field, 0.1)))
+                self.assertEqual(code, wanted)
+                self.assertEqual(self.case()["verdict"], "displacement_over_limit" if wanted else "ok")
+                self.assertEqual("位移超過上限：block/f:xmax 最大 7.2 mm，上限 7 mm" in out, wanted == 4)
+                summary = (self.model / "work" / "strength" / sc.SUMMARY_NAME).read_text(encoding="utf-8")
+                self.assertEqual("位移超過上限" in summary, wanted == 4)
+
+    def test_results_without_a_peak_are_not_read(self):
+        def solve(study, folder):
+            write_results(folder, study, edge_field)
+            result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+            del result["measurements"]["max_von_mises_MPa"]
+            (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
+            return 0, "{}", ""
+        code, out, err, _ = self.run_tool(cad=FakeCad(solve=solve))
+        self.assertEqual((code, self.case()["status"]), (1, "failed"))
+        self.assertIn("沒有最大應力", out)
+
+    def test_an_earlier_summary_is_said_to_be_earlier(self):
+        self.run_tool()
+        code, out, err, _ = self.run_tool("--faces-only")
+        self.assertIn("strength-summary.md 是先前執行留下的", out)
+        self.assertTrue(any("先前執行" in w for w in self.report()["warnings"]))
+
     def test_margins_and_exit_codes(self):
         code, out, err, cad = self.run_tool(cad=FakeCad(field=scaled(edge_field, 0.1)))
         case = self.case()
@@ -791,7 +1018,7 @@ class RunTest(Base):
 
     def test_gravity_case_has_no_force_to_reach(self):
         data = scenario()
-        data["cases"]["hang"]["loads"] = [{"type": "gravity", "vector_mm_s2": [0, 0, -9810]}]
+        data["cases"]["hang"]["loads"] = [{"type": "gravity", "vector_g": [0, 0, -1]}]
         self.write_scenario(data)
         code, out, err, cad = self.run_tool(cad=FakeCad(field=scaled(edge_field, 0.1)))
         case = self.case()
@@ -802,7 +1029,7 @@ class RunTest(Base):
     def test_force_to_reach_only_for_forces_that_add_up(self):
         def force(*vector):
             return {"faces": ["tip"], "type": "force", "vector_N": list(vector)}
-        pressure = {"faces": ["tip"], "type": "pressure", "MPa": 0.2}
+        pressure = {"faces": ["tip"], "type": "pressure", "pressure_MPa": 0.2}
         for label, loads, newtons in (("couple", [force(0, 0, 50), force(0, 0, -50)], None),
                                       ("partly cancelling", [force(0, 0, 50), force(0, 0, -45)], None),
                                       ("at right angles", [force(0, 0, 5), force(0, 5, 0)], None),
@@ -832,6 +1059,22 @@ class RunTest(Base):
         self.assertAlmostEqual(region["stress_MPa"], edge_field((50.0, 5.0, 2.0)), places=2)
         self.assertEqual(region["at_mm"], [50.0, 5.0, 2.0])
         self.assertEqual(region["nodes"], 11 * 11 * 6)
+        self.assertFalse(region["sensitive_to_distance"])
+
+    def test_a_region_says_how_its_reading_depends_on_the_distance(self):
+        self.write_scenario(scenario(regions={"root": {"label": "根部", "x": [0, 5]}, "far": {"x": [50, None]}}))
+        code, out, err, cad = self.run_tool(cad=FakeCad(field=scaled(steep_field, 0.4)))
+        root, far = (self.case()["regions"][name] for name in ("root", "far"))
+        self.assertEqual((root["stress_MPa"], root["range_MPa"]), (40, [20, 40]))
+        self.assertTrue(root["sensitive_to_distance"])
+        self.assertTrue(root["inconclusive"])
+        self.assertAlmostEqual(root["factor"], round(31 / 40, 3))
+        self.assertFalse(far["sensitive_to_distance"])
+        self.assertFalse(far["inconclusive"])
+        self.assertIn("範圍 根部：讀數隨排除距離變化", out)
+        self.assertIn("範圍 根部：沒有可用的結論", out)
+        self.assertNotIn("範圍 far：", "".join(self.case()["notes"]))
+        self.assertEqual(code, 4)
 
     def test_no_analysis_mesh(self):
         def refuse(study, out):
@@ -848,6 +1091,75 @@ class RunTest(Base):
         self.assertEqual(report["cases"]["hang"]["status"], "no_mesh")
         self.assertEqual(report["cases"]["other"]["status"], "skipped")
         self.assertEqual(len([c for c in cad.solves() if "--study" in c]), 1)
+
+    def test_every_way_the_mesher_gives_up_is_exit_6(self):
+        for message in ("the mesher sees 41 faces but the document has 40; heal the part",
+                        "the mesher produced no volume elements for block/block; is it a closed solid?", MESH_ERROR):
+            with self.subTest(message):
+                code, out, err, _ = self.run_tool(cad=FakeCad(solve=lambda study, folder: (
+                    1, json.dumps({"ok": False, "error": message, "reason": "failed"}), "")))
+                self.assertEqual(code, 6)
+                self.assertIn("不一定是要改的面", out)
+                self.assertIn("共邊的碎面、小倒角或自由曲面", out)
+
+    def couple(self, **case):
+        data = scenario()
+        data["faces"].update(front={"surface": "plane", "normal": "-Y"}, back={"surface": "plane", "normal": "+Y"})
+        # 50 N along +X on the back (y = 10) and -X on the front (y = 0): 500 N·mm about -Z.
+        data["cases"]["hang"]["loads"] = [{"faces": ["back"], "type": "force", "vector_N": [50, 0, 0]},
+                                          {"faces": ["front"], "type": "force", "vector_N": [-50, 0, 0]}]
+        data["cases"]["hang"].update(case)
+        return data
+
+    def test_the_moment_of_a_couple_is_shown_before_solving(self):
+        self.write_scenario(self.couple())
+        code, out, err, cad = self.run_tool("--faces-only")
+        self.assertEqual(code, 0)
+        self.assertIn("hang：力偶，對原點的力矩 (0.0, 0.0, -500.0) N·mm，大小 500", out)
+        moment = self.report()["load_moments"]["hang"]
+        self.assertEqual((moment["couple"], moment["resultant_N"], moment["moment_N_mm"], moment["not_counted"]),
+                         (True, [0, 0, 0], [0, 0, -500], []))
+        # One force: its moment depends on where the origin is, so it is not printed.
+        self.write_scenario(scenario())
+        code, out, err, cad = self.run_tool("--faces-only")
+        self.assertNotIn("力矩", out)
+        self.assertEqual(self.report()["load_moments"]["hang"]["moment_N_mm"], [-50, 600, 0])
+
+    def test_an_expected_moment_that_is_not_met_stops_before_solving(self):
+        for expected, code_wanted in (([0, 0, -500], 4), ([0, 0, -510], 4), ([0, 0, -520], 1), ([0, 0, 500], 1)):
+            for extra in ((), ("--faces-only",)):
+                with self.subTest(expected=expected, extra=extra):
+                    self.write_scenario(self.couple(expected_moment_N_mm=expected))
+                    code, out, err, cad = self.run_tool(*extra)
+                    self.assertEqual(code, 0 if extra and code_wanted == 4 else code_wanted)
+                    self.assertEqual(any("--study" in call for call in cad.solves()), not extra and code_wanted == 4)
+                    self.assertEqual("超過 3%" in out, code_wanted == 1)
+        self.write_scenario(self.couple(expected_moment_N_mm=500))
+        code, out, err, _ = self.run_tool()
+        self.assertEqual(code, 1)
+        self.assertIn("expected_moment_N_mm", err)
+
+    def test_what_the_moment_leaves_out_is_said(self):
+        data = self.couple(expected_moment_N_mm=[0, 0, 90])
+        data["cases"]["hang"]["loads"].append({"type": "gravity", "vector_g": [0, 0, -1]})
+        self.write_scenario(data)
+        code, out, err, _ = self.run_tool("--faces-only")
+        self.assertEqual(code, 0)
+        self.assertIn("未計入：重力", out)
+        self.assertIn("沒有比對", out)
+
+    def test_pressure_acts_at_the_centre_of_a_flat_face_only(self):
+        faces = listing() + [{"ref": "block/f:hole", "area_mm2": 30.0, "center_mm": [30, 5, 2.5], "surface": "cylinder",
+                              "normal": None}]
+        push = {"type": "pressure", "pressure_MPa": 0.1}
+        # 0.1 MPa on the 600 mm^2 top: 60 N down at (30, 5, 5).
+        moment = sc.load_moment([{**push, "faces": ["block/f:zmax"]}], faces)
+        self.assertEqual((moment["resultant_N"], moment["moment_N_mm"]), ([0, 0, -60], [-300, 1800, 0]))
+        moment = sc.load_moment([{**push, "faces": ["block/f:hole"]}], faces)
+        self.assertEqual((moment["not_counted"], moment["couple"]), (["曲面上的壓力"], False))
+        # A force over two faces of different size acts at their area centroid.
+        moment = sc.load_moment([{"type": "force", "vector_N": [0, 0, 650], "faces": ["block/f:zmax", "block/f:xmax"]}], faces)
+        self.assertEqual(moment["moment_N_mm"], [3250, -(600 * 30 + 50 * 60), 0])
 
     def test_other_refusal_is_exit_1(self):
         def refuse(study, out):

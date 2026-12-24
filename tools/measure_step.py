@@ -13,6 +13,10 @@ walls between opposite parallel planes across material. All lengths in mm, round
 The CAD kernel's box around a trimmed free-form surface can reach past the surface. Where a shape has
 such faces, each side of its box that lies more than 0.05 mm from a 0.01 mm mesh is read from the
 mesh instead, and the output names it (`mesh_bounds`).
+
+Faces narrower than 0.05 mm (twice the area over the length of the edges) are listed per solid as a
+reminder: such slivers often come from two cuts that almost meet, and meshers and slicers stumble
+over them. Modelled threads and standard hardware have many that are harmless.
 """
 
 import argparse
@@ -30,6 +34,9 @@ from OCP.BRepTools import BRepTools
 from OCP.gp import gp_Pnt, gp_Vec
 from OCP.TopLoc import TopLoc_Location
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # cad run does not put the script's folder on the path
+import file_record  # noqa: E402
+
 TOL = 1e-4          # mm, for matching axes, radii and planes
 ANG_TOL = 1e-3      # rad
 TANGENT_DOT = 0.9998
@@ -39,6 +46,8 @@ ANALYTIC = (bd.GeomType.PLANE, bd.GeomType.CYLINDER, bd.GeomType.CONE, bd.GeomTy
 BOX_MESH_MM = 0.01       # chord height of the mesh the box is checked against
 BOX_MESH_RAD = 0.1
 BOX_DIFFERENCE_MM = 0.05  # a mesh lies inside round faces, so a smaller difference keeps the kernel's box
+NARROW_FACE_MM = 0.05
+NARROW_FACES_LISTED = 5  # per solid; the count is always complete
 # The wall check sees only flat parallel faces, so its smallest value is not the part's minimum wall.
 WALL_SCOPE_NOTE = "curved and sloped walls not measured; for minimum wall see cad model dfm"
 NOT_MEASURED = [
@@ -390,6 +399,30 @@ def plane_pairs(shape):
     return unique(gaps, "width"), unique(walls, "thickness")
 
 
+# ---------------------------------------------------------------- narrow faces
+
+def face_width(face):
+    """Twice the area over the length of the edges: about the width of a long face, None without edges."""
+    length = sum(edge.length for edge in face.edges() if not BRep_Tool.Degenerated_s(edge.wrapped))
+    return 2 * face.area / length if length > TOL else None
+
+
+def narrow_faces(solids):
+    """Faces under NARROW_FACE_MM wide: every one counted, the narrowest few of each solid listed."""
+    found = []
+    for index, solid in enumerate(solids):
+        items = []
+        for face in solid.faces():
+            width = face_width(face)
+            if width is not None and width < NARROW_FACE_MM:
+                items.append({"width": round(width, 4), "area": round(face.area, 4), "surface": face.geom_type.name,
+                              "center": vec3(face.center())})
+        if items:
+            items.sort(key=lambda item: (item["width"], item["center"]))
+            found.append({"solid_index": index, "count": len(items), "items": items[:NARROW_FACES_LISTED]})
+    return {"limit_mm": NARROW_FACE_MM, "count": sum(entry["count"] for entry in found), "solids": found}
+
+
 # ---------------------------------------------------------------- report
 
 def measure(path):
@@ -406,6 +439,7 @@ def measure(path):
     bounds, solid_bounds, mesh_bounds = outer_boxes(shape, solids)
     return {
         "file": str(path),
+        "input_file": file_record.describe(path),
         "solid_count": len(solids),
         "valid": all(s.is_valid for s in solids),
         "bounds": bounds,
@@ -421,6 +455,7 @@ def measure(path):
                            "min_thickness is not the part's minimum wall: " + WALL_SCOPE_NOTE,
                   "min_thickness": walls[0]["thickness"] if walls else None, "items": walls},
         "other_faces": dict(sorted(other.items())),
+        "narrow_faces": narrow_faces(solids),
         "not_measured": NOT_MEASURED,
     }
 
@@ -456,6 +491,21 @@ def mesh_bounds_lines(data):
     if found["unmeshed_faces"]:
         lines.append(f"Size not checked against a mesh: {found['unmeshed_faces']} face(s) could not be meshed; "
                      "free-form surfaces can make the size above too large")
+    return lines
+
+
+def narrow_face_lines(data):
+    narrow = data["narrow_faces"]
+    if not narrow["count"]:
+        return []
+    lines = [f"Reminder: {narrow['count']} face(s) narrower than {narrow['limit_mm']:g} mm (possible slivers; "
+             "normal on threads and standard hardware):"]
+    for entry in narrow["solids"]:
+        owner = f"solid {entry['solid_index']}: " if data["solid_count"] > 1 else ""
+        rest = entry["count"] - len(entry["items"])
+        lines.append(f"  {owner}{entry['count']}: " + "; ".join(
+            f"{item['width']:.3f} wide {item['surface'].lower()}, {item['area']:.4f} mm2 at {fmt(item['center'])}"
+            for item in entry["items"]) + (f"; ... +{rest} more" if rest else ""))
     return lines
 
 
@@ -502,6 +552,7 @@ def human(data):
         lines.append(f"Thinnest material between flat parallel faces: none found ({WALL_SCOPE_NOTE})")
     if data["other_faces"]:
         lines.append("Other faces, counted only: " + ", ".join(f"{n} {k.lower()}" for k, n in data["other_faces"].items()))
+    lines += narrow_face_lines(data)
     return "\n".join(lines)
 
 
@@ -514,6 +565,9 @@ def main():
     path = Path(args.step).resolve()
     if not path.is_file():
         sys.exit(f"measure_step: file not found: {path}")
+    problem = file_record.new_file_problem(args.output_json) if args.output_json else None
+    if problem:
+        sys.exit(f"measure_step: cannot save measurements: {problem}")
     try:
         data = measure(path)
     except Exception as error:  # the STEP reader raises assorted types for unreadable input

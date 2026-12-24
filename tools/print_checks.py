@@ -152,9 +152,18 @@ def snapshot(result):
     return {"format": 1, **{k: result[k] for k in fields if k in result}}
 
 
-def save_snapshot(target, model_json, result):
+def check_snapshot_target(target, model_json):
+    """Refuse a --snapshot that cannot be written, before the settings are looked up."""
     if not model_json or not target.resolve().is_relative_to((Path(model_json).parent / "work").resolve()):
         raise printers.SettingsError("--snapshot 請指定模型 work/ 下的新檔，再隨交付移入版本目錄。")
+    if target.exists():
+        raise printers.SettingsError(f"--snapshot 的 {target} 已存在，檔案仍是上次的內容。請換一個檔名。")
+    if not target.parent.is_dir():
+        raise printers.SettingsError(f"--snapshot 的資料夾 {target.parent} 不存在。請先建立，或換一個位置。")
+
+
+def save_snapshot(target, model_json, result):
+    check_snapshot_target(target, model_json)
     if len(result["printer_projects"]) > 1 and not result["printer_file"]:
         raise printers.SettingsError("請先用 --printer 選定本次要用的切片專案。")
     payload = json.dumps(snapshot(result), ensure_ascii=False, indent=2, allow_nan=False)
@@ -229,6 +238,7 @@ def assess(result, args, model_json, root):
         result["reprint_changes"] = compare(args.compare, result, root)
     if args.snapshot:
         save_snapshot(args.snapshot, model_json, result)
+        result["snapshot_file"] = str(args.snapshot)
 
 
 def describe(result):
@@ -245,4 +255,6 @@ def describe(result):
         lines.append("重印設備設定與當版相同。")
     for change in result.get("reprint_changes", []):
         lines.append(f"{change['field']}：{change['then']} → {change['now']}，{change['recheck']}。")
+    if result.get("snapshot_file"):
+        lines.append(f"設備紀錄已存到 {result['snapshot_file']}。")
     return lines

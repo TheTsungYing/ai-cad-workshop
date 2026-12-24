@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import tempfile
 import unittest
+from unittest import mock
 from zipfile import ZipFile
 from tools import print_settings as ps
 
@@ -358,6 +359,7 @@ class PrintSettingsTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         saved = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(saved["check_layer_height"]["mm"], 0.2)
+        self.assertNotIn("snapshot_file", saved)
         code, out, _ = self.run_cli("part", "--json", "--compare", str(target), dirs=dirs)
         self.assertEqual(json.loads(out)["reprint_changes"], [])
         older = model.parent / "work" / "older.json"
@@ -368,6 +370,63 @@ class PrintSettingsTest(unittest.TestCase):
         code, out, _ = self.run_cli("part", "--json", "--compare", str(target), dirs=dirs)
         self.assertEqual(json.loads(out)["reprint_changes"],
                          [{"field": "check_layer_height", "then": 0.2, "now": 0.28, "recheck": "重新核對層高與細節"}])
+
+    def test_snapshot_is_refused_before_anything_is_looked_up(self):
+        model = self.model({})
+        target = model.parent / "work" / "settings.json"
+        code, _, err = self.run_cli("part", "--snapshot", str(target))
+        self.assertEqual(code, 1)
+        self.assertIn("不存在", err)
+        target.parent.mkdir()
+        code, out, err = self.run_cli("part", "--snapshot", str(target))
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"設備紀錄已存到 {target}", out)
+        before = target.read_bytes()
+        with mock.patch.object(ps, "resolve", side_effect=AssertionError("looked up")):
+            code, _, err = self.run_cli("part", "--snapshot", str(target))
+        self.assertEqual((code, target.read_bytes()), (1, before))
+        self.assertIn("檔案仍是上次的內容", err)
+
+    def test_step_gives_the_command_for_the_delivered_file(self):
+        model = self.model({"filament": ["PLA", "PETG"], "nozzle_mm": 0.4})
+        step = model.parent / "work" / "r001 build" / "part_r001.step"
+        self.write(step, "ISO-10303-21;")
+        _, plain, _ = self.run_cli("part", "--json")
+        plain = json.loads(plain)
+        for given in (str(step), "work/r001 build/part_r001.step"):  # from any folder, or from the model folder
+            with self.subTest(given):
+                code, out, err = self.run_cli("part", "--json", "--step", given)
+                self.assertEqual(code, 0, err)
+                result = json.loads(out)
+                self.assertEqual(result["step_file"], "work/r001 build/part_r001.step")
+                for command, old in zip(result["dfm_commands"], plain["dfm_commands"]):
+                    self.assertEqual(command["argv"][:4], ["cad", "step", "dfm", "work/r001 build/part_r001.step"])
+                    self.assertEqual(command["argv"][4:], old["argv"][4:])
+        self.assertNotIn("step_file", plain)
+        _, out, _ = self.run_cli("part", "--step", str(step))
+        self.assertIn("cad step dfm 'work/r001 build/part_r001.step' --process printing", out)
+        self.assertNotIn("cad model dfm", out)
+        outside = self.root / "elsewhere.stp"
+        self.write(outside, "x")
+        _, out, _ = self.run_cli("part", "--json", "--step", str(outside))
+        self.assertEqual(json.loads(out)["step_file"], outside.resolve().as_posix())
+
+    def test_step_with_a_project_and_with_a_file_that_does_not_fit(self):
+        model = self.model({"filament": "PLA"})
+        self.write(model.parent / "releases/r001/bambu/a.3mf", "x")
+        self.write(model.parent / "work" / "a.step", "x")
+        self.write(model.parent / "work" / "a.stl", "x")
+        project = {"printer": None, "nozzles_mm": [], "filament_types": ["PLA"], "build_volume_mm": None,
+                   "catalog_volume_mm": None, "layer_height_mm": None}
+        with mock.patch.object(ps.print_checks, "inspect_project", return_value=project):
+            _, out, _ = self.run_cli("part", "--json", "--step", "work/a.step")
+        argv = json.loads(out)["printer_dfm_commands"][0]["argv"]
+        self.assertEqual(argv[:4], ["cad", "step", "dfm", "work/a.step"])
+        self.assertIn("--printer", argv)
+        for name, said in (("work/none.step", "not found"), ("work/a.stl", ".step or .stp")):
+            code, out, err = self.run_cli("part", "--step", name)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn(said, err)
 
     def test_missing_explicit_project_does_not_fall_back(self):
         model = self.model({})

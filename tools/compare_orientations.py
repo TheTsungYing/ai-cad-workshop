@@ -15,7 +15,7 @@ support needed first, less support filament, shorter time as it would really be 
 It writes orientation-report.json and prints a table with a recommendation. Exit codes: 0 compared,
 1 candidates, conversion or every slice failed, or the output folder is in use, 3 no Bambu Studio or
 settings undecided (cad's geometric ranking is still listed), 5 the part's mesh is not closed (fix
-the geometry; it comes before the other codes).
+the geometry; it comes before the other codes). The last line printed names the exit code.
 """
 
 import argparse
@@ -30,8 +30,9 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from . import measure_mesh, print_settings, printers, releases, slice_report as sr
+    from . import file_record, measure_mesh, print_settings, printers, releases, slice_report as sr
 else:
+    import file_record
     import measure_mesh
     import print_settings
     import printers
@@ -55,6 +56,12 @@ BBOX_RELATIVE = 0.01
 CAD_TIMEOUT = 600
 EXIT_DONE, EXIT_FAILED, EXIT_SKIPPED = 0, 1, 3
 EXIT_MESH = sr.MESH_NOT_CLOSED
+EXIT_TEXT = {
+    EXIT_DONE: "比較完成",
+    EXIT_FAILED: "沒有比較結果，原因見上面的「失敗」",
+    EXIT_SKIPPED: "沒有切片，只有 cad 的幾何估算",
+    EXIT_MESH: "來源網格不封閉，優先於其他結束碼；修正幾何後重新比較",
+}
 
 SettingsError = printers.SettingsError
 
@@ -392,7 +399,7 @@ def new_doc(model_dir, model_json, given, path, output, count):
     return {"format": 1, "tool": "compare_orientations", "model": model_dir.name, "model_json": model_json,
             "status": None, "exit_code": None, "reason": None,
             "created": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "input": given, "input_path": str(path), "output": str(output), "count": count,
+            "input": given, "input_path": str(path), "input_file": None, "output": str(output), "count": count,
             "app": sr.APP, "app_version": None, "material": None, "material_source": None,
             "print_requirements": None, "candidates_source": None, "cad_flags": [],
             "check_layer_height": None, "source_mesh": None, "source_mesh_checks": [], "mesh_closed": None,
@@ -438,6 +445,10 @@ def compare(model, file, output, *, root=ROOT, cwd=None, count=DEFAULT_COUNT, fi
         return fail(f"找不到輸入檔 {path}")
     if suffix not in (".step", ".stp", ".stl"):
         return fail(f"只接受 STEP 或 STL，不是 {path.suffix or '沒有副檔名'}")
+    try:
+        doc["input_file"] = file_record.describe(path)
+    except OSError as error:
+        return fail(f"無法讀取輸入檔：{error}")
     kind = "stl" if suffix == ".stl" else "step"
 
     # Candidates, judged at the layer height the slices will use.
@@ -664,6 +675,7 @@ def format_text(doc):
         lines.append("  列印要求：未設定。")
     lines.extend("  提醒：" + message for message in doc["warnings"])
     lines.append(f"報告：{doc.get('report_file')}")
+    lines.append(sr.exit_line(doc["exit_code"], EXIT_TEXT[doc["exit_code"]]))
     return "\n".join(lines)
 
 
@@ -684,6 +696,9 @@ def main(argv=None, root=ROOT, dirs=None, command=None, converter=sr.cad_convert
     parser.add_argument("--tolerance", type=float, help="mesh tolerance in mm for converting STEP (cad step export)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     try:
         doc = compare(args.model, args.file, args.output, root=root, count=args.count, filament=args.filament,
                       project=args.project, no_project=args.no_project, timeout=args.timeout, slicer=args.slicer,
@@ -691,12 +706,12 @@ def main(argv=None, root=ROOT, dirs=None, command=None, converter=sr.cad_convert
                       candidates=candidates)
     except SettingsError as error:
         print(f"compare_orientations: {error}", file=sys.stderr)
+        print(sr.exit_line(EXIT_FAILED, sr.NO_REPORT_TEXT), file=sys.stderr)
         return EXIT_FAILED
     except OSError as error:
         print(f"compare_orientations: 無法寫入輸出資料夾或報告：{error}", file=sys.stderr)
+        print(sr.exit_line(EXIT_FAILED, sr.NO_REPORT_TEXT), file=sys.stderr)
         return EXIT_FAILED
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
     if args.json:
         print(json.dumps(doc, ensure_ascii=False, indent=2))
     else:

@@ -108,11 +108,35 @@ def find_preset(kind, name, dirs):
     raise SettingsError(f"找不到 {APP} 的{kind}設定檔 {name!r}")
 
 
-def _merge(kind, name, dirs, chain):
+def preset_finder(kind, dirs):
+    """find_preset() for many lookups of one kind: the folders are read once, here.
+
+    The first file wins in the same order as there: folder by folder, a file directly in the folder
+    before one in a subfolder, those sorted. A name that is not in the index goes to find_preset().
+    """
+    index = {}
+    for folder in search_folders(kind, dirs):
+        files = sorted(folder.rglob("*.json"))
+        for path in [p for p in files if p.parent == folder] + [p for p in files if p.parent != folder]:
+            key = os.path.normcase(path.name[:-len(".json")])  # Windows finds a file in any letter case
+            if key not in index and path.is_file():
+                index[key] = path
+
+    def find(kind_, name, dirs_):
+        if kind_ == kind and isinstance(name, str):
+            found = index.get(os.path.normcase(name))
+            if found:
+                return found
+        return find_preset(kind_, name, dirs_)
+
+    return find
+
+
+def _merge(kind, name, dirs, chain, find):
     if name in chain:
         raise SettingsError(f"{kind}設定檔 {chain[0]!r} 的繼承出現循環：{' -> '.join(chain + (name,))}")
     try:
-        path = find_preset(kind, name, dirs)
+        path = find(kind, name, dirs)
     except SettingsError:
         if chain:
             raise SettingsError(f"{kind}設定檔 {chain[0]!r} 所依據的 {name!r} 找不到"
@@ -125,19 +149,19 @@ def _merge(kind, name, dirs, chain):
     if parent:
         if not isinstance(parent, str):
             raise SettingsError(f"{path}: inherits must be a preset name")
-        merged.update(_merge(kind, parent, dirs, chain))
+        merged.update(_merge(kind, parent, dirs, chain, find))
     included = data.get("include") or []
     if not isinstance(included, list) or not all(isinstance(n, str) and n for n in included):
         raise SettingsError(f"{path}: include must be a list of preset names")
     for other in included:
-        merged.update(_merge(kind, other, dirs, chain))
+        merged.update(_merge(kind, other, dirs, chain, find))
     merged.update({k: v for k, v in data.items() if k not in ("inherits", "include")})
     return merged
 
 
-def flatten(kind, name, dirs):
+def flatten(kind, name, dirs, find=None):
     """Merge `inherits` then `include` (parents first, the preset itself last) into one dict."""
-    merged = _merge(kind, name, dirs, ())
+    merged = _merge(kind, name, dirs, (), find or find_preset)
     merged["inherits"] = ""
     merged["name"] = name
     return merged
@@ -195,6 +219,7 @@ def nozzle_text(value):
 def generic_candidates(material, machine, dirs):
     """System `Generic ` filament presets for this machine whose flattened type is the material."""
     seen, matches = set(), []
+    find = preset_finder("filament", dirs)  # hundreds of presets, each with several parents
     for folder in search_folders("filament", dirs, include_user=False):
         for path in sorted(folder.rglob("Generic *.json")):
             name = path.stem
@@ -202,7 +227,7 @@ def generic_candidates(material, machine, dirs):
                 continue
             seen.add(name)
             try:
-                flat = flatten("filament", name, dirs)
+                flat = flatten("filament", name, dirs, find)
             except SettingsError:
                 continue
             compatible = flat.get("compatible_printers") or []
