@@ -14,6 +14,7 @@ from tools import releases as rel
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = {"status": "withdrawn", "reason": "裝不上相機", "date": "2026-12-12"}
 TABLE = "# 交付紀錄 r001\n\n| 項目 | 內容 |\n| --- | --- |\n| 模型 | `grip` |\n| 版本 | r001 |\n\n## 進度\n\n內容\n"
+MODEL_ROW, FILE_ROW = "| 模型 | `<id>` |", "| `<id>_rNNN.step` | STEP | |"
 WITH_ROW = TABLE.replace("| --- | --- |\n", "| --- | --- |\n| 狀態 | 有效 |\n")
 
 
@@ -135,12 +136,42 @@ class StatusTest(ReleasesCase):
             "  r001  作廢  2026-12-12：裝不上相機；取代版本 r002  [切片專案 1 個]",
             "  r002  有效  [交付後補充：2026-12-13-strength]",
             "  r010  有效",
+            "最新有效版本：r010（只看有沒有作廢，不代表該印這一版）",
             "提醒：release_status 記了 r005，但 releases/r005/ 不存在。",
         ])
         code, out, _ = self.cli("status", "grip", "--json")
         doc = json.loads(out)
         self.assertEqual([r["status"] for r in doc["releases"]], ["withdrawn", "valid", "valid"])
         self.assertEqual(doc["releases"][0]["projects"], ["A1.3mf"])
+        self.assertEqual(set(doc), {"model", "releases", "latest_valid", "warnings"})
+        self.assertEqual(set(doc["releases"][1]),
+                         {"release", "status", "record", "projects", "addenda", "addenda_rows"})
+        self.assertEqual((doc["latest_valid"], doc["releases"][1]["addenda_rows"]), ("r010", []))
+
+    def test_status_shows_what_each_addendum_concluded(self):
+        self.release("r001")
+        self.cli("addendum", "grip", "r001", "strength", "強度 | 估算", "--date", "2026-12-13")
+        self.cli("addendum", "grip", "r001", "fit", "干涉檢查", "--date", "2026-12-14")
+        self.cli("conclude", "grip", "r001", "2026-12-13-strength", "餘裕 3.1 倍")
+        self.release("r002")
+        self.save({"name": "x", "release_status": {"r002": RECORD}})
+        _, out, _ = self.cli("status", "grip")
+        self.assertEqual(out.splitlines()[1:], [
+            "  r001  有效",
+            "        補充  2026-12-13  強度 | 估算：餘裕 3.1 倍",
+            "        補充  2026-12-14  干涉檢查：待填",
+            "  r002  作廢  2026-12-12：裝不上相機；尚無取代版本",
+            "最新有效版本：r001（只看有沒有作廢，不代表該印這一版）"])
+        doc = json.loads(self.cli("status", "grip", "--json")[1])
+        self.assertEqual(doc["releases"][0]["addenda_rows"][0],
+                         {"date": "2026-12-13", "topic": "強度 | 估算", "conclusion": "餘裕 3.1 倍",
+                          "folder": "2026-12-13-strength"})
+        # A table that cannot be read: the folder names, as before.
+        self.release("r001", self.notes("r001").replace("| 日期 | 主題 | 結論 | 資料夾 |", "| 主題 | 日期 | 結論 | 資料夾 |"))
+        _, out, _ = self.cli("status", "grip")
+        self.assertIn("  r001  有效  [交付後補充：2026-12-13-strength、2026-12-14-fit]", out)
+        self.save({"name": "x", "release_status": {"r001": RECORD, "r002": RECORD}})
+        self.assertIn("最新有效版本：無", self.cli("status", "grip")[1])
 
     def test_status_command_fails_on_a_malformed_record(self):
         self.save({"name": "x", "release_status": {"r001": {"status": "gone"}}})
@@ -391,6 +422,58 @@ class AddendumTest(ReleasesCase):
         self.assertEqual([p.name for p in (self.model_dir / "releases" / "r001" / "addenda").iterdir()],
                          ["2026-12-13-strength"])
 
+    def test_a_table_with_other_columns_is_refused_before_anything_is_made(self):
+        for header in ("| 日期 | 主題 | 資料夾 | 結論 |", "| 日期 | 主題 | 結論 |"):
+            with self.subTest(header):
+                self.release("r001", TABLE + self.SECTION.replace("| 日期 | 主題 | 結論 | 資料夾 |", header))
+                before = self.notes("r001")
+                code, _, err = self.cli("addendum", "grip", "r001", "strength", "強度", "--date", "2026-12-13")
+                self.assertEqual(code, 1)
+                self.assertIn("表頭要依序是「日期｜主題｜結論｜資料夾」", err)
+                self.assertEqual(self.notes("r001"), before)
+                self.assertFalse((self.model_dir / "releases" / "r001" / "addenda").exists())
+
+    def test_spaces_in_the_header_do_not_matter_and_a_second_table_is_left_alone(self):
+        section = self.SECTION.replace("| 日期 | 主題 | 結論 | 資料夾 |", "|日期|  主題 | 結論|資料夾  |")
+        other = "\n補充說明：\n\n| 尺寸 | 值 |\n| --- | --- |\n| a | 1 |\n"
+        self.release("r001", TABLE + section + other)
+        code, _, err = self.cli("addendum", "grip", "r001", "strength", "強度", "--date", "2026-12-13")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.notes("r001"),
+                         TABLE + section + self.row("2026-12-13", "strength", "強度") + other)
+
+    def test_conclude_fills_in_one_row_once(self):
+        self.release("r001", newline="\r\n")
+        self.cli("addendum", "grip", "r001", "strength", "強度 | 估算", "--date", "2026-12-13")
+        self.cli("addendum", "grip", "r001", "fit", "干涉", "--date", "2026-12-13")
+        before = self.notes("r001")
+        code, out, err = self.cli("conclude", "grip", "r001", "2026-12-13-strength", "餘裕 3.1 | 倍")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("已填入結論", out)
+        row = self.row("2026-12-13", "strength", "強度 \\| 估算").rstrip("\n")
+        self.assertEqual(self.notes("r001"), before.replace(row, row.replace("待填", "餘裕 3.1 \\| 倍")))
+        filled = self.notes("r001")
+        for argv, message in (
+                (("2026-12-13-strength", "改寫"), "已有結論"),
+                (("2026-12-13-stren", "x"), "0 列對應"),
+                (("2026-12-13-fit", " "), "一行非空"),
+                (("2026-12-13-fit", "a\nb"), "一行非空"),
+                (("2026-12-13-fit", "a\u2028b"), "一行非空"),
+                (("2026-12-13-fit", "待填"), "不能是")):
+            with self.subTest(argv):
+                code, out, err = self.cli("conclude", "grip", "r001", *argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(message, err)
+                self.assertEqual(self.notes("r001"), filled)
+
+    def test_a_release_md_in_another_encoding_is_an_error_not_a_crash(self):
+        folder = self.release("r001")
+        (folder / "release.md").write_bytes("# 交付紀錄".encode("cp950"))
+        code, _, err = self.cli("addendum", "grip", "r001", "strength", "強度")
+        self.assertEqual(code, 1)
+        self.assertIn("releases: error", err)
+        self.assertFalse((folder / "addenda").exists())
+
     def test_without_release_md_the_folder_is_still_made(self):
         self.release("r001", text=None)
         code, out, _ = self.cli("addendum", "grip", "r001", "strength", "強度", "--date", "2026-12-13")
@@ -408,6 +491,211 @@ class AddendumTest(ReleasesCase):
         self.assertIn("open elsewhere", err)
         self.assertFalse((self.model_dir / "releases" / "r001" / "addenda").exists())
         self.assertEqual(self.notes("r001"), before)
+
+
+class CheckTest(ReleasesCase):
+    SECRET = "Zx9_secret-Value0123456789"
+
+    def delivered(self, text=WITH_ROW):
+        folder = self.release("r002", text)
+        for name, data in (("grip_r002.step", b"ISO-10303-21;"), ("source/src/grip.py", b"x = 1"),
+                           ("source/model.json", b"{}"), ("source/brief.md", b"brief"),
+                           ("print-settings.json", b"{}")):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(data)
+        self.report("slice-report.json", {"tool": "slice_report", "parts": [{"input_file": self.record()}]})
+        return folder
+
+    def record(self, name="grip_r002.step", digest=None):
+        path = self.model_dir / "releases" / "r002" / "grip_r002.step"
+        return {"name": name, "sha256": digest or rel.file_record.sha256(path), "bytes": 13}
+
+    def report(self, name, doc):
+        path = self.model_dir / "releases" / "r002" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    def check(self):
+        folder = self.model_dir / "releases"
+        before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        code, out, err = self.cli("check", "grip", "r002")
+        self.assertEqual(err, "")
+        self.assertEqual({p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}, before)
+        self.assertEqual(out.splitlines()[-1], f"結束碼 {code}：{rel.EXIT_TEXT[code]}")
+        return code, out
+
+    def test_a_complete_release(self):
+        self.delivered()
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("同一個檔：slice-report.json ↔ grip_r002.step", out)
+        self.assertNotIn("要補正", out.rsplit("結束碼", 1)[0])
+        self.assertNotIn("提示", out)
+
+    def test_what_has_to_be_there(self):
+        for gone, said in (("grip_r002.step", "第一層沒有交付檔"), ("release.md", "缺 release.md"),
+                           ("source/src/grip.py", "缺 source/src"), ("source/model.json", "缺 source/model.json")):
+            with self.subTest(gone):
+                folder = self.delivered()
+                (folder / gone).unlink()
+                code, out = self.check()
+                self.assertEqual(code, 4)
+                self.assertIn(said, out)
+
+    def test_what_is_only_a_hint(self):
+        folder = self.delivered(WITH_ROW + "\n| a | 待填 |\n")
+        for name in ("source/brief.md", "print-settings.json", "slice-report.json"):
+            (folder / name).unlink()
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        for said in ("沒有 source/brief.md", "沒有 print-settings.json", "沒有 slice-report.json", "1 格仍是「待填」",
+                     "沒有雜湊可以核對"):
+            self.assertIn("提示：", out)
+            self.assertIn(said, out)
+
+    def test_a_report_on_another_file_asks_for_a_rerun(self):
+        self.delivered()
+        other = "0" * 64
+        for name, doc in (("measure.json", {"input_file": self.record(digest=other), "solid_count": 1}),
+                          ("shape-diff.json", {"tool": "compare_shapes", "before": {},
+                                               "after": {"input_file": self.record(digest=other)}}),
+                          ("strength/strength-report.json", {
+                              "tool": "strength_check", "analysed": {"file": "work/a_analysis.step", "sha256": other},
+                              "delivered": {"file": "work/x/grip_r002.step", "sha256": other}})):
+            with self.subTest(name):
+                self.report(name, doc)
+                code, out = self.check()
+                self.assertEqual(code, 4)
+                self.assertIn(f"{name} 量的 grip_r002.step 和這一版交付的不是同一個檔", out)
+                self.assertIn("不代表形狀變了", out)
+                self.assertIn("compare_shapes.py", out)
+                (self.model_dir / "releases" / "r002" / name).unlink()
+
+    def test_the_orientation_comparison_was_made_before_turning_the_part(self):
+        self.delivered()
+        self.report("orientation-report.json", {"tool": "compare_orientations", "input_file": self.record(digest="0" * 64)})
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("orientation-report.json", out)
+
+    def test_two_parts_filed_under_each_other_s_name(self):
+        folder = self.delivered()
+        (folder / "lid.step").write_bytes(b"ISO-10303-21; lid")
+        lid = rel.file_record.sha256(folder / "lid.step")
+        self.report("body.json", {"input_file": self.record(digest=lid)})  # what is now lid.step
+        code, out = self.check()
+        self.assertEqual(code, 4)
+        self.assertIn("body.json 量的 grip_r002.step 和這一版交付的不是同一個檔", out)
+
+    def test_what_cannot_be_compared_is_said_and_is_not_an_error(self):
+        self.delivered()
+        self.report("old-measure.json", {"file": "x.step", "solid_count": 1})
+        self.report("old-slice.json", {"tool": "slice_report", "parts": [{"input": "x.step"}]})
+        self.report("candidate.json", {"input_file": self.record("grip_r002-rc1.step", "1" * 64)})
+        # The previous release's side of a comparison is not a file of this release.
+        self.report("shape-diff.json", {"before": {"input_file": self.record(digest="2" * 64)},
+                                        "after": {"input_file": self.record("renamed.step")}})
+        self.report("source/references/dims.json", {"input_file": self.record(digest="3" * 64)})
+        self.report("strength/result.json", {"step_sha256": "4" * 64})
+        (self.model_dir / "releases" / "r002" / "broken.json").write_text("{", encoding="utf-8")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        for name in ("old-measure.json", "old-slice.json", "candidate.json", "broken.json"):
+            self.assertRegex(out, rf"提示：{name} .*無法核對")
+        self.assertIn("同一個檔：shape-diff.json", out)
+        self.assertNotIn("dims.json", out)
+        self.assertNotIn("result.json", out)
+
+    def test_a_preview_address_is_counted_and_its_token_never_shown(self):
+        folder = self.delivered()
+        url = f"http://127.0.0.1:3245/71997b58-e5da-5e00-a8c7-b48a17a8b6d0?token={self.SECRET}"
+        with open(folder / "release.md", "a", encoding="utf-8") as handle:
+            handle.write(f"\n[view]({url}) {url}&x=1\n")
+        (folder / "source" / "notes.txt").write_bytes(f"view: {url}".encode("utf-16"))
+        code, out = self.check()
+        self.assertEqual(code, 4)
+        self.assertIn("release.md 有 2 個帶 token 的預覽網址", out)
+        self.assertIn("source/notes.txt 有 1 個帶 token 的預覽網址", out)
+        self.assertNotIn(self.SECRET, out)
+        self.assertNotIn("71997b58", out)
+
+    def test_a_token_is_neither_written_nor_shown_by_the_other_commands(self):
+        self.delivered()
+        url = f"見 http://127.0.0.1:3245/71997b58?token={self.SECRET}"
+        self.cli("addendum", "grip", "r002", "fit", "試裝", "--date", "2026-12-13")
+        before = self.notes("r002")
+        for argv in (("conclude", "grip", "r002", "2026-12-13-fit", url), ("addendum", "grip", "r002", "a", url),
+                     ("withdraw", "grip", "r002", "--reason", url)):
+            with self.subTest(argv[0]):
+                code, out, err = self.cli(*argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("帶 token 的預覽網址", err)
+                self.assertNotIn(self.SECRET, err)
+                self.assertEqual(self.notes("r002"), before)
+        # Written by hand: still not repeated.
+        self.release("r002", before.replace("待填", url))
+        self.save({"name": "x", "release_status": {"r002": {**RECORD, "reason": url}}})
+        for argv in (("status", "grip"), ("status", "grip", "--json"), ("check", "grip", "r002"),
+                     ("conclude", "grip", "r002", "2026-12-13-fit", "x")):
+            with self.subTest(argv):
+                _, out, err = self.cli(*argv)
+                self.assertNotIn(self.SECRET, out + err)
+
+    def test_addresses_without_a_token_are_fine(self):
+        self.delivered(WITH_ROW + "\nhttp://127.0.0.1:3245/71997b58 http://localhost:3245/ "
+                                  "http://127.0.0.1:3245/71997b58?token=... https://example.com/a?token=abcdefghijkl\n")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_text_left_over_from_the_template(self):
+        template = (ROOT / "templates" / "release.md").read_text(encoding="utf-8")
+        self.delivered(template)
+        code, out = self.check()
+        self.assertEqual(code, 4)
+        for shown in ("# 交付紀錄 rNNN", "| 版本 | rNNN |", "YYYY-MM-DD", "<受驗檔>", MODEL_ROW, FILE_ROW):
+            self.assertIn(f"還有範本的「{shown}」", out)
+        # Filled in, with every explanation of the template still there.
+        filled = (template.replace("# 交付紀錄 rNNN", "# 交付紀錄 r002").replace("| 版本 | rNNN |", "| 版本 | r002 |")
+                  .replace("YYYY-MM-DD", "2026-12-23").replace("<文件 ID>", "71997b58")
+                  .replace("<受驗檔>", "work/r002/grip_r002.step").replace(MODEL_ROW, "| 模型 | `grip` |")
+                  .replace(FILE_ROW, "| `grip_r002.step` | STEP | 完整件 |"))
+        self.assertIn("<id>", filled)
+        self.assertIn("rNNN", filled)
+        self.delivered(filled)
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_the_template_still_has_the_rows_that_are_looked_for(self):
+        lines = (ROOT / "templates" / "release.md").read_text(encoding="utf-8").splitlines()
+        patterns = dict(rel.LEFT_OVER)
+        for row in (MODEL_ROW, FILE_ROW):
+            with self.subTest(row):
+                self.assertEqual(lines.count(row), 1)
+                self.assertEqual([line for line in lines if patterns[row].search(line)], [row])
+
+    def test_a_row_left_as_it_is_in_the_template(self):
+        model, file = "| 模型 | `grip` |", "| `grip_r002.step` | STEP | 完整件 |"
+        command = "\n`python ../../tools/slice_report.py <id> work/a.step`，檔名是 `<id>_rNNN.step`\n"
+        for rows, left in (((MODEL_ROW, file), [MODEL_ROW]), ((model, FILE_ROW), [FILE_ROW]),
+                           (("  |模型|`<id>`  |  ", "|`<id>_rNNN.step`|STEP||"), [MODEL_ROW, FILE_ROW]), ((model, file), []),
+                           # One cell filled in is not the row of the template.
+                           ((model, "| `grip_r002.step` | STEP | |"), []), ((model, "| `<id>_rNNN.step` | STEP | 完整件 |"), []),
+                           (("| 模型 | `<id>` 是佔位字 |", file), [])):
+            with self.subTest(rows):
+                self.delivered(WITH_ROW + "\n" + "\n".join(rows) + "\n" + command)
+                code, out = self.check()
+                self.assertEqual(code, 4 if left else 0, out)
+                for row in (MODEL_ROW, FILE_ROW):
+                    self.assertEqual(f"還有範本的「{row}」" in out, row in left, out)
+
+    def test_a_document_id_left_over_and_a_withdrawn_release(self):
+        self.delivered(WITH_ROW + "\n`cad model dfm <文件 ID> --process printing`\n")
+        self.save({"name": "x", "release_status": {"r002": RECORD}})
+        code, out = self.check()
+        self.assertEqual(code, 4)
+        self.assertIn("「<文件 ID>」", out)
+        self.assertIn("這一版已作廢", out)
+        self.assertEqual(self.cli("check", "grip", "r009")[0], 1)
 
 
 class TemplateTest(unittest.TestCase):
